@@ -90,8 +90,8 @@ fn public_batch_entry_repairs_multiple_independent_cycles_atomically() {
             Some(RecoveryArea::UNASSIGNED)
         );
     }
-    assert_eq!(graph.groups()["b"].conflict_hlc, hlc(20, 0));
-    assert_eq!(graph.groups()["d"].conflict_hlc, hlc(40, 0));
+    assert_eq!(graph.groups()["b"].conflict_hlc, hlc(20, 1));
+    assert_eq!(graph.groups()["d"].conflict_hlc, hlc(40, 1));
     graph.validate_dag().unwrap();
 }
 
@@ -138,24 +138,26 @@ fn parent_edge_hlc_is_maintained_and_stale_updates_are_rejected() {
         graph.move_node_at(&"a".into(), Some("g".into()), hlc(5, 0)),
         Err(Error::StaleHlc { .. })
     ));
-    graph.delete_asset(&"a".into(), hlc(7, 0)).unwrap();
+    graph.delete_asset_at(&"a".into(), hlc(7, 0)).unwrap();
     assert!(matches!(
         graph.restore_asset_at(&"a".into(), "g".into(), hlc(6, 0)),
         Err(Error::StaleHlc { .. })
     ));
-    graph.restore_asset(&"a".into(), "g".into()).unwrap();
+    graph
+        .restore_asset_at(&"a".into(), "g".into(), hlc(7, 1))
+        .unwrap();
     assert_eq!(graph.assets()["a"].conflict_hlc, hlc(7, 1));
     graph
         .set_group_conflict_hlc(&"g".into(), hlc(8, 0))
         .unwrap();
-    graph.delete_group(&"g".into(), hlc(8, 0)).unwrap();
+    graph.delete_group_at(&"g".into(), hlc(8, 0)).unwrap();
     assert_eq!(graph.assets()["a"].conflict_hlc, hlc(8, 0));
     assert!(matches!(
         graph.restore_group_at(&"g".into(), RecoveryArea::RECOVERED.into(), hlc(7, 0)),
         Err(Error::StaleHlc { .. })
     ));
     graph
-        .restore_group(&"g".into(), RecoveryArea::RECOVERED.into())
+        .restore_group_at(&"g".into(), RecoveryArea::RECOVERED.into(), hlc(8, 1))
         .unwrap();
     assert_eq!(graph.groups()["g"].conflict_hlc, hlc(8, 1));
 }

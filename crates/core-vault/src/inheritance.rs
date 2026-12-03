@@ -105,9 +105,13 @@ fn resolve_safety_tier(
 ) -> Result<ResolvedField<SafetyTier>> {
     match &local.safety_tier {
         InheritPolicy::Disabled => {
-            return ensure_no_production_ancestor(graph, chain, asset_id, asset_id);
+            ensure_no_production_ancestor(graph, chain, asset_id)?;
+            return Ok(disabled(asset_id.clone()));
         }
         InheritPolicy::Override(value) => {
+            if *value == SafetyTier::Standard {
+                ensure_no_production_ancestor(graph, chain, asset_id)?;
+            }
             return Ok(ResolvedField {
                 value: Some(*value),
                 source: Some(asset_id.clone()),
@@ -124,9 +128,13 @@ fn resolve_safety_tier(
             .policy;
         match &policy.safety_tier {
             InheritPolicy::Disabled => {
-                return ensure_no_production_ancestor(graph, &chain[index + 1..], asset_id, group);
+                ensure_no_production_ancestor(graph, &chain[index + 1..], asset_id)?;
+                return Ok(disabled(group.clone()));
             }
             InheritPolicy::Override(value) => {
+                if *value == SafetyTier::Standard {
+                    ensure_no_production_ancestor(graph, &chain[index + 1..], asset_id)?;
+                }
                 return Ok(ResolvedField {
                     value: Some(*value),
                     source: Some(group.clone()),
@@ -143,12 +151,7 @@ fn resolve_safety_tier(
     })
 }
 
-fn ensure_no_production_ancestor(
-    graph: &Graph,
-    chain: &[Id],
-    asset_id: &Id,
-    disabled_source: &Id,
-) -> Result<ResolvedField<SafetyTier>> {
+fn ensure_no_production_ancestor(graph: &Graph, chain: &[Id], asset_id: &Id) -> Result<()> {
     for group in chain {
         let policy = &graph
             .groups()
@@ -170,7 +173,7 @@ fn ensure_no_production_ancestor(
             continue;
         }
     }
-    Ok(disabled(disabled_source.clone()))
+    Ok(())
 }
 
 fn resolve_field<T: Clone, F, G>(

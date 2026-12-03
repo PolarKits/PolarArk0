@@ -207,27 +207,18 @@ fn override_and_disabled_block_ancestors_independently() {
 }
 
 #[test]
-fn inherited_deleted_credential_fails_resolution() {
+fn restored_asset_with_deleted_credential_fails_resolution() {
     let mut graph = Graph::new();
-    let mut root = group("root", None);
-    root.policy.credential_ref = InheritPolicy::Override("c1".into());
-    graph.add_group(root).unwrap();
+    graph.add_group(group("root", None)).unwrap();
     graph.add_credential(credential("c1")).unwrap();
-    graph.add_asset(asset("a", "root")).unwrap();
+    let mut item = asset("a", "root");
+    item.policy.credential_ref = InheritPolicy::Override("c1".into());
+    graph.add_asset(item).unwrap();
     graph
-        .delete_asset(
+        .delete_asset_at(
             &"a".into(),
             Hlc {
                 physical_ms: 3,
-                logical: 0,
-            },
-        )
-        .unwrap();
-    graph
-        .delete_group(
-            &"root".into(),
-            Hlc {
-                physical_ms: 4,
                 logical: 0,
             },
         )
@@ -240,9 +231,6 @@ fn inherited_deleted_credential_fails_resolution() {
                 logical: 0,
             },
         )
-        .unwrap();
-    graph
-        .restore_group(&"root".into(), RecoveryArea::RECOVERED.into())
         .unwrap();
     graph.restore_asset(&"a".into(), "root".into()).unwrap();
     assert!(graph.credentials()["c1"].deleted_at.is_some());
@@ -298,7 +286,7 @@ fn credential_deletion_rejects_direct_and_inherited_live_references() {
         Err(Error::CredentialInUse { .. })
     ));
     graph
-        .delete_asset(
+        .delete_asset_at(
             &"a".into(),
             Hlc {
                 physical_ms: 1,
@@ -342,7 +330,7 @@ fn group_and_asset_tombstones_move_to_recovered_and_restore() {
     graph.add_asset(asset("a", "child")).unwrap();
     graph.add_asset(asset("direct", "g")).unwrap();
     graph
-        .delete_group(
+        .delete_group_at(
             &"g".into(),
             Hlc {
                 physical_ms: 10,
@@ -371,7 +359,7 @@ fn group_and_asset_tombstones_move_to_recovered_and_restore() {
     );
     graph.validate_dag().unwrap();
     graph
-        .delete_asset(
+        .delete_asset_at(
             &"a".into(),
             Hlc {
                 physical_ms: 11,
@@ -388,7 +376,7 @@ fn group_and_asset_tombstones_move_to_recovered_and_restore() {
     assert!(graph.credentials().is_empty());
     assert!(
         graph
-            .delete_group(&RecoveryArea::UNASSIGNED.into(), Hlc::ORIGIN)
+            .delete_group_at(&RecoveryArea::UNASSIGNED.into(), Hlc::ORIGIN)
             .is_err()
     );
 }
@@ -452,7 +440,7 @@ fn purge_rejects_restored_direct_inherited_and_jump_references() {
         }
         graph.add_asset(item).unwrap();
         graph
-            .delete_asset(
+            .delete_asset_at(
                 &"a".into(),
                 Hlc {
                     physical_ms: 1,
@@ -461,7 +449,10 @@ fn purge_rejects_restored_direct_inherited_and_jump_references() {
             )
             .unwrap();
         graph
-            .delete_group(
+            .set_group_policy(&"root".into(), GroupPolicy::default())
+            .unwrap();
+        graph
+            .delete_group_at(
                 &"root".into(),
                 Hlc {
                     physical_ms: 2,
@@ -482,6 +473,25 @@ fn purge_rejects_restored_direct_inherited_and_jump_references() {
             .restore_group(&"root".into(), RecoveryArea::RECOVERED.into())
             .unwrap();
         graph.restore_asset(&"a".into(), "root".into()).unwrap();
+        graph
+            .set_asset_policy(
+                &"a".into(),
+                GroupPolicy {
+                    credential_ref: InheritPolicy::Override("c1".into()),
+                    jump_chain: if reference == "jump" {
+                        InheritPolicy::Override(vec![JumpHop {
+                            id: "j".into(),
+                            host: "jump".into(),
+                            port: 22,
+                            credential_ref: "c1".into(),
+                        }])
+                    } else {
+                        InheritPolicy::Inherit
+                    },
+                    ..GroupPolicy::default()
+                },
+            )
+            .unwrap();
         assert!(
             matches!(
                 graph.purge_credential(&"c1".into()),
@@ -524,7 +534,7 @@ fn tombstone_and_live_group_writes_validate_parent_and_cycles() {
     });
     assert!(matches!(
         graph.add_group(tombstone),
-        Err(Error::MissingNode(_))
+        Err(Error::InvalidParent(_))
     ));
     let mut self_cycle = group("self", Some("self"));
     self_cycle.deleted_at = Some(Hlc {
@@ -533,7 +543,7 @@ fn tombstone_and_live_group_writes_validate_parent_and_cycles() {
     });
     assert!(matches!(
         graph.add_group(self_cycle),
-        Err(Error::Cycle { .. })
+        Err(Error::DeletedParent(_))
     ));
     let mut valid = group("old", Some("root"));
     valid.deleted_at = Some(Hlc {
@@ -602,7 +612,7 @@ fn tombstone_children_and_assets_move_with_deleted_parent_and_parent_can_restore
     graph.add_asset(tombstone_asset).unwrap();
     graph.add_asset(asset("live-asset", "parent")).unwrap();
     graph
-        .delete_group(
+        .delete_group_at(
             &"parent".into(),
             Hlc {
                 physical_ms: 3,
@@ -685,7 +695,7 @@ fn newly_added_self_parent_group_is_rejected_without_mutation() {
     let mut graph = Graph::default();
     assert!(matches!(
         graph.add_group(group("self", Some("self"))),
-        Err(Error::Cycle { .. })
+        Err(Error::GraphCycle(_))
     ));
     assert!(!graph.groups().contains_key("self"));
     graph.validate_dag().unwrap();

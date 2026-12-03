@@ -159,45 +159,52 @@ impl Graph {
     }
 
     pub fn add_group(&mut self, group: Group) -> Result<()> {
-        if Self::is_system_group(&group.id) {
-            return Err(Error::ProtectedGroup(group.id));
-        }
-        self.ensure_free(&group.id)?;
+        self.add_groups(vec![group])
+    }
+
+    /// Validate a whole batch once, then commit atomically. Parent references may
+    /// point to any group in the batch, independent of input order.
+    pub fn add_groups(&mut self, groups: Vec<Group>) -> Result<()> {
         self.validate_dag()?;
-        validate_policy(&group.id, &group.policy)?;
-        if let Some(parent) = &group.parent {
-            self.validate_new_edge(&group.id, parent)
-                .map_err(|error| match error {
-                    Error::DeletedNode(_) => Error::DeletedParent(parent.clone()),
-                    other => other,
-                })?;
+        let mut candidate = self.clone();
+        for group in groups {
+            if Self::is_system_group(&group.id) {
+                return Err(Error::ProtectedGroup(group.id));
+            }
+            candidate.ensure_free(&group.id)?;
+            validate_policy(&group.id, &group.policy)?;
+            candidate.groups.insert(group.id.clone(), group);
         }
-        self.groups.insert(group.id.clone(), group);
+        candidate.validate_dag()?;
+        self.groups = candidate.groups;
         Ok(())
     }
 
     pub fn add_asset(&mut self, asset: Asset) -> Result<()> {
-        self.ensure_free(&asset.id)?;
-        if !asset.kind.accepts_connection(&asset.connection) {
-            return Err(Error::InvalidConnection {
-                asset: asset.id.clone(),
-                kind: asset.kind,
-                config: asset.connection.config_name(),
-            });
-        }
+        self.add_assets(vec![asset])
+    }
+
+    /// Validate a whole asset batch once and commit atomically.
+    pub fn add_assets(&mut self, assets: Vec<Asset>) -> Result<()> {
         self.validate_dag()?;
-        validate_policy(&asset.id, &asset.policy)?;
-        if asset.deleted_at.is_none() {
-            let parent = asset
-                .group
-                .as_ref()
-                .ok_or_else(|| Error::MissingAssetGroup(asset.id.clone()))?;
-            self.live_group(parent)?;
-            self.validate_new_edge(&asset.id, parent)?;
-        } else if let Some(parent) = &asset.group {
-            self.validate_new_edge(&asset.id, parent)?;
+        let mut candidate = self.clone();
+        for asset in assets {
+            candidate.ensure_free(&asset.id)?;
+            if !asset.kind.accepts_connection(&asset.connection) {
+                return Err(Error::InvalidConnection {
+                    asset: asset.id.clone(),
+                    kind: asset.kind,
+                    config: asset.connection.config_name(),
+                });
+            }
+            validate_policy(&asset.id, &asset.policy)?;
+            if asset.deleted_at.is_none() && asset.group.is_none() {
+                return Err(Error::MissingAssetGroup(asset.id));
+            }
+            candidate.assets.insert(asset.id.clone(), asset);
         }
-        self.assets.insert(asset.id.clone(), asset);
+        candidate.validate_dag()?;
+        self.assets = candidate.assets;
         Ok(())
     }
 
@@ -257,7 +264,7 @@ impl Graph {
         self.validate_dag()?;
         self.ensure_mutable_group(id)?;
         self.live_group(id)?;
-        self.check_edge_hlc(id, incoming)?;
+        self.check_edge_version(id, incoming)?;
         self.groups
             .get_mut(id)
             .ok_or_else(|| Error::MissingNode(id.clone()))?
@@ -273,10 +280,10 @@ impl Graph {
         Ok(())
     }
 
-    /// Assign a live node's parent using a locally ticked edge HLC.
+    /// Assign a live node's parent using wall-clock time merged with its edge HLC.
     pub fn move_node(&mut self, node: &Id, parent: Option<Id>) -> Result<Move> {
-        let current = self.edge_hlc(node)?;
-        self.move_node_at(node, parent, current.tick())
+        let clock = Hlc::now().observe(self.edge_hlc(node)?);
+        self.move_node_at(node, parent, clock)
     }
 
     pub fn move_node_at(&mut self, node: &Id, parent: Option<Id>, clock: Hlc) -> Result<Move> {
@@ -300,7 +307,7 @@ impl Graph {
         let parent = parent.unwrap_or_else(|| RecoveryArea::Unassigned.group_id());
         self.live_group(&parent)?;
         self.validate_new_edge(node, &parent)?;
-        self.check_edge_hlc(node, clock)?;
+        self.check_edge_hlc(node, clock, Some(&parent))?;
         if let Some(group) = self.groups.get_mut(node) {
             group.parent = Some(parent.clone());
             group.conflict_hlc = clock;
@@ -325,9 +332,31 @@ impl Graph {
         }
     }
 
-    fn check_edge_hlc(&self, node: &Id, incoming: Hlc) -> Result<()> {
+    fn check_edge_version(&self, node: &Id, incoming: Hlc) -> Result<()> {
         let current = self.edge_hlc(node)?;
         if incoming < current {
+            return Err(Error::StaleHlc {
+                node: node.clone(),
+                current,
+                incoming,
+            });
+        }
+        Ok(())
+    }
+
+    /// Edge order is max(HLC, parent_id). Equal-version writes to the same parent
+    /// are idempotent; a lexicographically smaller target is a stale replay.
+    fn check_edge_hlc(&self, node: &Id, incoming: Hlc, parent: Option<&Id>) -> Result<()> {
+        let current = self.edge_hlc(node)?;
+        let current_parent = if let Some(group) = self.groups.get(node) {
+            group.parent.as_ref()
+        } else {
+            self.assets.get(node).and_then(|asset| asset.group.as_ref())
+        };
+        if incoming < current
+            || (incoming == current
+                && current_parent.is_some_and(|current| parent.is_none_or(|new| current > new)))
+        {
             return Err(Error::StaleHlc {
                 node: node.clone(),
                 current,
@@ -347,25 +376,29 @@ impl Graph {
             if !seen.insert(update.node.clone()) {
                 return Err(Error::DuplicateEdgeUpdate(update.node.clone()));
             }
-            candidate.ensure_mutable_group(&update.node)?;
-            let group = candidate.live_group(&update.node)?;
-            if update.conflict_hlc < group.conflict_hlc {
-                return Err(Error::StaleHlc {
-                    node: update.node.clone(),
-                    current: group.conflict_hlc,
-                    incoming: update.conflict_hlc,
-                });
+            if candidate.groups.contains_key(&update.node) {
+                candidate.ensure_mutable_group(&update.node)?;
+                candidate.live_group(&update.node)?;
+            } else if let Some(asset) = candidate.assets.get(&update.node) {
+                if asset.deleted_at.is_some() {
+                    return Err(Error::DeletedNode(update.node.clone()));
+                }
+            } else {
+                return Err(Error::MissingNode(update.node.clone()));
             }
+            candidate.check_edge_hlc(&update.node, update.conflict_hlc, Some(&update.parent))?;
             candidate.live_group(&update.parent)?;
-            let group = candidate
-                .groups
-                .get_mut(&update.node)
-                .ok_or_else(|| Error::MissingNode(update.node.clone()))?;
-            group.parent = Some(update.parent.clone());
-            group.conflict_hlc = update.conflict_hlc;
+            if let Some(group) = candidate.groups.get_mut(&update.node) {
+                group.parent = Some(update.parent.clone());
+                group.conflict_hlc = update.conflict_hlc;
+            } else if let Some(asset) = candidate.assets.get_mut(&update.node) {
+                asset.group = Some(update.parent.clone());
+                asset.conflict_hlc = update.conflict_hlc;
+            }
         }
         let repairs = candidate.repair_all_cycles_in_place()?;
         self.groups = candidate.groups;
+        self.assets = candidate.assets;
         Ok(repairs)
     }
 
@@ -384,7 +417,7 @@ impl Graph {
                 Ok(()) => return Ok(repairs),
                 Err(Error::GraphCycle(start)) => {
                     let cycle = self.find_cycle(&start)?;
-                    repairs.push(self.break_one_cycle(&cycle)?);
+                    repairs.push(self.break_one_cycle(&cycle, None)?);
                 }
                 Err(error) => return Err(error),
             }
@@ -407,7 +440,7 @@ impl Graph {
         Err(Error::InvalidCycle)
     }
 
-    fn break_one_cycle(&mut self, cycle: &[Id]) -> Result<Move> {
+    fn break_one_cycle(&mut self, cycle: &[Id], requested_clock: Option<Hlc>) -> Result<Move> {
         if cycle.is_empty() {
             return Err(Error::InvalidCycle);
         }
@@ -430,8 +463,12 @@ impl Graph {
             .get_mut(&winner)
             .ok_or_else(|| Error::MissingNode(winner.clone()))?;
         let old_parent = group.parent.clone();
-        let clock = group.conflict_hlc;
+        let clock = requested_clock
+            .unwrap_or(group.conflict_hlc)
+            .observe(group.conflict_hlc)
+            .tick();
         group.parent = Some(RecoveryArea::Unassigned.group_id());
+        group.conflict_hlc = clock;
         group.cycle_break_hlc = Some(clock);
         Ok(Move {
             node: winner,
@@ -570,19 +607,11 @@ impl Graph {
     pub fn break_cycle(&mut self, cycle: &[Id], clock: Hlc) -> Result<Option<Move>> {
         let mut candidate = self.clone();
         let winner = candidate.cycle_winner(cycle)?;
-        candidate.check_edge_hlc(&winner, clock)?;
-        let moved = candidate.break_one_cycle(cycle)?;
-        candidate
-            .groups
-            .get_mut(&moved.node)
-            .ok_or_else(|| Error::MissingNode(moved.node.clone()))?
-            .conflict_hlc = clock;
-        candidate
-            .groups
-            .get_mut(&moved.node)
-            .ok_or_else(|| Error::MissingNode(moved.node.clone()))?
-            .cycle_break_hlc = Some(clock);
-        candidate.validate_dag()?;
+        candidate.check_edge_hlc(&winner, clock, Some(&RecoveryArea::Unassigned.group_id()))?;
+        let moved = candidate.break_one_cycle(cycle, Some(clock))?;
+        // Unified multi-cycle semantics: a valid requested cycle is repaired first,
+        // then every remaining cycle is repaired in the same atomic candidate.
+        candidate.repair_all_cycles_in_place()?;
         self.groups = candidate.groups;
         Ok(Some(moved))
     }
@@ -609,9 +638,15 @@ impl Graph {
 
     /// Tombstone a group and move all direct non-system children, including
     /// tombstones, into the recovered area so no node retains a deleted parent.
-    pub fn delete_group(&mut self, id: &Id, clock: Hlc) -> Result<()> {
+    pub fn delete_group(&mut self, id: &Id) -> Result<()> {
+        let clock = Hlc::now().observe(self.edge_hlc(id)?);
+        self.delete_group_at(id, clock)
+    }
+
+    pub fn delete_group_at(&mut self, id: &Id, clock: Hlc) -> Result<()> {
         self.validate_dag()?;
         self.ensure_mutable_group(id)?;
+        self.check_edge_version(id, clock)?;
         let mut candidate = self.clone();
         let group = candidate
             .groups
@@ -620,33 +655,41 @@ impl Graph {
         if group.deleted_at.is_some() {
             return Err(Error::DeletedNode(id.clone()));
         }
-        for child in candidate
+        let child_groups: Vec<Id> = candidate
             .groups
-            .values_mut()
+            .values()
             .filter(|g| g.parent.as_ref() == Some(id) && !Self::is_system_group(&g.id))
-        {
-            if clock < child.conflict_hlc {
-                return Err(Error::StaleHlc {
-                    node: child.id.clone(),
-                    current: child.conflict_hlc,
-                    incoming: clock,
-                });
-            }
+            .map(|g| g.id.clone())
+            .collect();
+        for child_id in child_groups {
+            candidate.check_edge_hlc(
+                &child_id,
+                clock,
+                Some(&RecoveryArea::RECOVERED.to_owned()),
+            )?;
+            let child = candidate
+                .groups
+                .get_mut(&child_id)
+                .ok_or_else(|| Error::MissingNode(child_id.clone()))?;
             child.parent = Some(RecoveryArea::RECOVERED.to_owned());
             child.conflict_hlc = clock;
         }
-        for child in candidate
+        let child_assets: Vec<Id> = candidate
             .assets
-            .values_mut()
+            .values()
             .filter(|a| a.group.as_ref() == Some(id))
-        {
-            if clock < child.conflict_hlc {
-                return Err(Error::StaleHlc {
-                    node: child.id.clone(),
-                    current: child.conflict_hlc,
-                    incoming: clock,
-                });
-            }
+            .map(|a| a.id.clone())
+            .collect();
+        for child_id in child_assets {
+            candidate.check_edge_hlc(
+                &child_id,
+                clock,
+                Some(&RecoveryArea::RECOVERED.to_owned()),
+            )?;
+            let child = candidate
+                .assets
+                .get_mut(&child_id)
+                .ok_or_else(|| Error::MissingNode(child_id.clone()))?;
             child.group = Some(RecoveryArea::RECOVERED.to_owned());
             child.conflict_hlc = clock;
         }
@@ -655,6 +698,7 @@ impl Graph {
             .get_mut(id)
             .ok_or_else(|| Error::MissingNode(id.clone()))?;
         group.deleted_at = Some(clock);
+        group.conflict_hlc = clock;
         group.parent = None;
         candidate.validate_dag()?;
         self.groups = candidate.groups;
@@ -662,7 +706,12 @@ impl Graph {
         Ok(())
     }
 
-    pub fn delete_asset(&mut self, id: &Id, clock: Hlc) -> Result<()> {
+    pub fn delete_asset(&mut self, id: &Id) -> Result<()> {
+        let clock = Hlc::now().observe(self.edge_hlc(id)?);
+        self.delete_asset_at(id, clock)
+    }
+
+    pub fn delete_asset_at(&mut self, id: &Id, clock: Hlc) -> Result<()> {
         self.validate_dag()?;
         let asset = self
             .assets
@@ -708,7 +757,7 @@ impl Graph {
     }
 
     pub fn restore_group(&mut self, id: &Id, parent: Id) -> Result<()> {
-        let clock = self.edge_hlc(id)?.tick();
+        let clock = Hlc::now().observe(self.edge_hlc(id)?);
         self.restore_group_at(id, parent, clock)
     }
 
@@ -722,7 +771,7 @@ impl Graph {
         if group.deleted_at.is_none() {
             return Err(Error::InvalidParent(id.clone()));
         }
-        self.check_edge_hlc(id, clock)?;
+        self.check_edge_hlc(id, clock, Some(&parent))?;
         self.live_group(&parent)?;
         self.validate_new_edge(id, &parent)?;
         let group = self
@@ -737,7 +786,7 @@ impl Graph {
     }
 
     pub fn restore_asset(&mut self, id: &Id, group: Id) -> Result<()> {
-        let clock = self.edge_hlc(id)?.tick();
+        let clock = Hlc::now().observe(self.edge_hlc(id)?);
         self.restore_asset_at(id, group, clock)
     }
 
@@ -750,7 +799,7 @@ impl Graph {
         if asset.deleted_at.is_none() {
             return Err(Error::InvalidParent(id.clone()));
         }
-        self.check_edge_hlc(id, clock)?;
+        self.check_edge_hlc(id, clock, Some(&group))?;
         self.live_group(&group)?;
         let asset = self
             .assets
@@ -775,10 +824,10 @@ impl Graph {
         Ok(())
     }
 
-    /// Scan every live declaration before doing any resolution. This protects
-    /// shadowed group/asset policies and cannot be blocked by unrelated bad refs.
+    /// Scan every group declaration, including tombstones, and every live asset.
+    /// This protects shadowed policies and cannot be blocked by unrelated bad refs.
     fn ensure_credential_unreferenced(&self, id: &Id) -> Result<()> {
-        for group in self.groups.values().filter(|g| g.deleted_at.is_none()) {
+        for group in self.groups.values() {
             if policy_references(&group.policy, id) {
                 return Err(Error::CredentialInUse {
                     credential: id.clone(),
@@ -904,8 +953,8 @@ mod tests {
         assert_eq!(m1, m2);
         assert_eq!(m1.node, "b");
         assert_eq!(m1.new_parent, RecoveryArea::UNASSIGNED);
-        assert_eq!(first.groups()[&m1.node].cycle_break_hlc, Some(clock));
-        assert_eq!(first.groups()[&m1.node].conflict_hlc, clock);
+        assert_eq!(first.groups()[&m1.node].cycle_break_hlc, Some(clock.tick()));
+        assert_eq!(first.groups()[&m1.node].conflict_hlc, clock.tick());
         assert_eq!(
             first.groups()[&m1.node].parent.as_deref(),
             Some(RecoveryArea::UNASSIGNED)
@@ -1016,7 +1065,7 @@ mod tests {
             .parent = Some("parent".into());
         // Simulate conflicting storage state where the protected group points at parent.
         assert!(matches!(
-            graph.delete_group(&"parent".into(), Hlc::ORIGIN),
+            graph.delete_group_at(&"parent".into(), Hlc::ORIGIN),
             Err(Error::InvalidSystemRoot { .. })
         ));
         assert_eq!(
@@ -1034,6 +1083,24 @@ mod tests {
         let repairs = graph.repair_cycles().unwrap();
         assert_eq!(repairs.len(), 2);
         graph.validate_dag().unwrap();
+    }
+
+    #[test]
+    fn break_cycle_also_repairs_remaining_cycles_atomically() {
+        let mut graph = Graph::new();
+        for (id, parent) in [("a", "b"), ("b", "a"), ("c", "d"), ("d", "c")] {
+            graph.groups.insert(id.into(), node(id, Some(parent)));
+        }
+        let moved = graph
+            .break_cycle(&["a".into(), "b".into()], Hlc::ORIGIN)
+            .unwrap()
+            .unwrap();
+        assert_eq!(moved.node, "b");
+        graph.validate_dag().unwrap();
+        assert_eq!(
+            graph.groups()["d"].parent.as_deref(),
+            Some(RecoveryArea::UNASSIGNED)
+        );
     }
 
     #[test]

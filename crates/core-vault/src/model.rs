@@ -17,6 +17,18 @@ impl Hlc {
         logical: 0,
     };
 
+    /// Current wall-clock time in milliseconds, with a zero logical counter.
+    pub fn now() -> Self {
+        let physical_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_millis().min(u64::MAX as u128) as u64)
+            .unwrap_or(0);
+        Self {
+            physical_ms,
+            logical: 0,
+        }
+    }
+
     /// Advance the logical counter in the same millisecond, carrying into the
     /// physical clock on overflow. The original value is not modified.
     pub fn tick(&self) -> Self {
