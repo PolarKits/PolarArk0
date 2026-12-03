@@ -1,0 +1,25 @@
+name: 方向反馈与修正建议（Feedback）
+description: 维护者随时提出的方向调整、命名修正或优先级建议（不打断进行中分支）
+title: ""
+labels: ["type:feedback", "priority:high"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > 建议标题格式：`feedback: <建议摘要>`。本单用于随时记录修正建议：不打断进行中的任务分支，智能体会在领取下一任务前优先处理本单。
+
+  - type: textarea
+    id: detail
+    attributes:
+      label: 反馈内容与期望调整
+      description: 说明需要调整的方向、命名、文件组织或验收要求
+    validations:
+      required: true
+
+  - type: textarea
+    id: related
+    attributes:
+      label: 关联 Issue 或 PR（选填）
+      description: 例如 #1 或 PR #2
+    validations:
+      required: false

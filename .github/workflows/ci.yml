@@ -1,0 +1,123 @@
+name: PolarArk CI Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  hygiene-and-rust-gate:
+    name: CI & Commit Guard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check Commit Attribution & Email Privacy
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            RANGE="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+          elif [ "${{ github.event.before }}" = "0000000000000000000000000000000000000000" ] || [ -z "${{ github.event.before }}" ] || ! git cat-file -e "${{ github.event.before }}^{commit}" 2>/dev/null; then
+            RANGE="${{ github.sha }}"
+          else
+            RANGE="${{ github.event.before }}..${{ github.sha }}"
+          fi
+          python3 scripts/check-commit-attribution.py --range "$RANGE"
+
+      - name: Setup Rust Toolchain (pinned 1.99)
+        uses: dtolnay/rust-toolchain@1.99
+        with:
+          components: rustfmt, clippy
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+
+      - name: Install JavaScript dependencies
+        run: |
+          if [ -f pnpm-lock.yaml ]; then
+            pnpm install --frozen-lockfile
+          else
+            pnpm install
+          fi
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Enforce Protected Files Approval
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          CHANGED_PROTECTED="$(
+            git diff --no-renames -z --diff-filter=ACMRDT --name-only \
+              "${{ github.event.pull_request.base.sha }}" \
+              "${{ github.event.pull_request.head.sha }}" \
+              | python3 scripts/lib/path_policy.py --list-protected
+          )"
+          if [ -n "$CHANGED_PROTECTED" ]; then
+            echo "Protected governance/architecture files modified by PR (HEAD ${{ github.event.pull_request.head.sha }}):"
+            printf '%s\n' "$CHANGED_PROTECTED" | sed 's/^/  - /'
+            HAS_LABEL="$(python3 - <<'PY'
+          import json, os
+          with open(os.environ["GITHUB_EVENT_PATH"], "r", encoding="utf-8") as fh:
+              payload = json.load(fh)
+          labels = {
+              str(lbl.get("name", "")).lower()
+              for lbl in (payload.get("pull_request") or {}).get("labels") or []
+          }
+          print("yes" if "approved:protected" in labels else "no")
+          PY
+          )"
+            if [ "$HAS_LABEL" != "yes" ]; then
+              echo "::error::PR modifies protected files without 'approved:protected' label. Maintainer (@janssenkm) must review HEAD ${{ github.event.pull_request.head.sha }} and add 'approved:protected'." >&2
+              exit 1
+            fi
+            echo "OK: 'approved:protected' label present for HEAD ${{ github.event.pull_request.head.sha }}."
+          fi
+
+      - name: Run PolarArk Verification Gate
+        env:
+          POLARARK_GATE_ALLOW_HOST: "1"
+          POLARARK_GATE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: bash scripts/verify-gate.sh
+
+  msrv:
+    name: MSRV 1.97
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust 1.97 (MSRV)
+        uses: dtolnay/rust-toolchain@1.97
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: msrv-1.97
+
+      - name: cargo check with MSRV toolchain
+        env:
+          RUSTUP_TOOLCHAIN: "1.97"
+        run: cargo check --workspace --locked --all-targets

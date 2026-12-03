@@ -1,0 +1,56 @@
+name: 缺陷报告（Bug Report）
+description: 上报编译、运行、内存、安全或跨平台兼容性缺陷
+title: ""
+labels: ["type:bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > 建议标题格式：`bug(<scope>): <问题现象>`。修复任何 Bug 必须先编写可稳定复现该缺陷的失败测试，再修复至全绿。
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 发生平台与架构（OS / Arch）
+      options:
+        - Linux (x86_64)
+        - Linux (ARM64)
+        - Windows (x64)
+        - Windows (ARM64)
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - iOS
+        - Android
+        - HarmonyOS NEXT
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤（Reproduction）
+      placeholder: |
+        1. 执行操作...
+        2. 预期行为...
+        3. 实际发生...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 错误日志与环境信息（Logs）
+      description: 切勿粘贴真实密码、私钥或敏感凭据
+    validations:
+      required: true
+
+  - type: textarea
+    id: verification
+    attributes:
+      label: 回归测试与验收（Verification）
+      value: |
+        ```bash
+        bash scripts/verify-gate.sh
+        ```
+    validations:
+      required: true

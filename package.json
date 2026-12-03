@@ -1,0 +1,13 @@
+{
+  "name": "polarark-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "description": "PolarArk (极地方舟) cross-platform ops & data workspace",
+  "packageManager": "pnpm@12.25.1",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "scripts": {
+    "gate": "bash scripts/verify-gate.sh"
+  }
+}

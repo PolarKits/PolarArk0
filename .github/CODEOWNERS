@@ -1,0 +1,18 @@
+# PolarArk Protected Governance & Architecture Files
+# Changes to any of these paths require explicit maintainer approval (approved:protected).
+
+/AGENTS.md                      @janssenkm
+/CLAUDE.md                      @janssenkm
+/GEMINI.md                      @janssenkm
+/Cargo.toml                     @janssenkm
+/rust-toolchain.toml            @janssenkm
+/docs/architecture/             @janssenkm
+/docs/process/                  @janssenkm
+/docs/adr/                      @janssenkm
+/docs/milestones/roadmap.md     @janssenkm
+/docs/milestones/M*-issues.md   @janssenkm
+/docs/benchmarks/               @janssenkm
+/scripts/                       @janssenkm
+/.githooks/                     @janssenkm
+/.claude/                       @janssenkm
+/.github/                       @janssenkm

@@ -1,0 +1,49 @@
+name: 架构与受保护文件变更审批（ADR）
+description: 申请修改 AGENTS.md、架构文档、里程碑规划、根依赖或门禁脚本
+title: ""
+labels: ["type:adr"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > 建议标题格式：`adr: <变更主题>`。普通开发 PR 不得修改受保护文件。获 `@janssenkm` 确认后：
+        > 1. 将决策归档至连续编号 `docs/adr/ADR-<序号>-<slug>.md`（无前导零，如 `ADR-1`）；
+        > 2. 本地提交使用 `ALLOW_PROTECTED_EDIT=1`，且对应 PR 须由 `@janssenkm` 添加 `approved:protected` 标签方可通过 CI 门禁。
+
+  - type: textarea
+    id: background
+    attributes:
+      label: 变更背景（Background）
+      description: 说明变更动机、对安全/性能/跨端的影响，以及为何需要在受保护文件中修改
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 备选方案（Alternatives）
+      description: 对比至少 2 个方案的取舍理由
+    validations:
+      required: true
+
+  - type: textarea
+    id: protected_files
+    attributes:
+      label: 受保护文件清单（Protected Files）
+      description: 精确列出需要修改的受保护路径
+      placeholder: |
+        - `docs/architecture/5-external-dependencies.md`
+        - `Cargo.toml`
+    validations:
+      required: true
+
+  - type: textarea
+    id: verification
+    attributes:
+      label: 回滚与验收（Verification）
+      value: |
+        ```bash
+        bash scripts/verify-gate.sh
+        ```
+    validations:
+      required: true

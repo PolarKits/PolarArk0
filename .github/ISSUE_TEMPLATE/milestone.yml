@@ -1,0 +1,49 @@
+name: 里程碑验收与关闭（Milestone）
+description: 里程碑阶段验收汇总单（全部验收条件满足并由维护者关闭后，方可开启下一里程碑）
+title: "M?: 里程碑验收汇总"
+labels: ["type:milestone"]
+body:
+  - type: dropdown
+    id: milestone
+    attributes:
+      label: 目标里程碑（Milestone）
+      options:
+        - M0
+        - M1
+        - M2
+        - M3
+        - M4
+        - M5
+        - M6
+        - M7
+    validations:
+      required: true
+
+  - type: textarea
+    id: included_issues
+    attributes:
+      label: 包含的 Issue 与 PR（Included Issues）
+      placeholder: |
+        - #1 (PR #2)
+    validations:
+      required: true
+
+  - type: textarea
+    id: benchmarks
+    attributes:
+      label: 性能与内存实测（Benchmarks）
+      description: 粘贴实测环境与 docs/benchmarks/ 记录摘要
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: verification
+    attributes:
+      label: 验收清单（Verification）
+      options:
+        - label: "自动化门禁：bash scripts/verify-gate.sh 与 RustSec Audit 在 main 全绿"
+          required: true
+        - label: "真实环境联调：对应里程碑要求的目标环境联调通过（M0/M1 不适用可说明）"
+          required: false
+        - label: "维护者实机体验确认：待 @janssenkm 试用并关闭本 Issue"
+          required: false

@@ -1,0 +1,47 @@
+# Rust build outputs
+target/
+**/*.rs.bk
+
+# Node / pnpm / frontend build outputs
+node_modules/
+dist/
+dist-ssr/
+.vite/
+*.tsbuildinfo
+
+# Tauri / Mobile / HarmonyOS build outputs
+apps/tauri/gen/
+apps/harmonyos/build/
+apps/harmonyos/.hvigor/
+apps/harmonyos/oh_modules/
+
+# Vendor confidential docs & third-party SDK jars/wheels/dlls (NEVER commit)
+vendor-refs/*
+!vendor-refs/README.md
+
+# Secrets, keys, local vaults, environment files
+.env
+.env.*
+!.env.example
+*.local
+*.pkv
+*.pkp
+*.key
+*.pem
+*.p12
+*.kdbx
+*.sqlite
+*.db
+
+# OS & IDE artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+
+# AI Agent temporary scratchpad (ONLY permitted place for drafts/logs/tmp scripts)
+.scratch/

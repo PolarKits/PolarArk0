@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+echo "=== PolarArk Pre-Commit Gate ==="
+
+if [ -n "${GIT_INDEX_FILE:-}" ]; then
+  case "$GIT_INDEX_FILE" in
+    /*) ;;
+    *) GIT_INDEX_FILE="$REPO_ROOT/${GIT_INDEX_FILE#./}" ;;
+  esac
+  export GIT_INDEX_FILE
+fi
+
+export PYTHONDONTWRITEBYTECODE=1
+
+if [ -z "${POLARARK_REPO_KEY:-}" ]; then
+  GIT_COMMON_DIR="$(git rev-parse --git-common-dir)"
+  case "$GIT_COMMON_DIR" in
+    /*) ;;
+    *) GIT_COMMON_DIR="$REPO_ROOT/${GIT_COMMON_DIR#./}" ;;
+  esac
+  POLARARK_REPO_KEY="$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:12])' "$(dirname "$GIT_COMMON_DIR")")"
+fi
+export POLARARK_REPO_KEY
+
+TRIGGER_RE='(^|/)(Cargo\.toml|Cargo\.lock|build\.rs|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.npmrc|rustfmt\.toml|\.rustfmt\.toml|clippy\.toml|\.clippy\.toml)$|^\.cargo/config(\.toml)?$|^rust-toolchain(\.toml)?$'
+BASE="${POLARARK_GATE_BASE:-origin/main}"
+MERGE_BASE="$(git merge-base "$BASE" HEAD 2>/dev/null || true)"
+
+DEP_CHANGED=0
+if [ -z "$MERGE_BASE" ]; then
+  echo "WARN: cannot resolve gate base '$BASE'; treating this commit as dependency-changing (fail-closed)." >&2
+  DEP_CHANGED=1
+else
+  while IFS= read -r -d '' path; do
+    if [[ "$path" =~ $TRIGGER_RE ]]; then
+      DEP_CHANGED=1
+      break
+    fi
+  done < <(git diff --cached --no-renames -z --diff-filter=ACMRDT --name-only "$MERGE_BASE" --)
+fi
+
+EXPORT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/polarark-gate.XXXXXX")"
+TRUSTED_DIR="$(mktemp -d "${TMPDIR:-/tmp}/polarark-gate-trusted.XXXXXX")"
+cleanup() {
+  rm -rf "$EXPORT_DIR" "$TRUSTED_DIR"
+}
+trap cleanup EXIT
+
+git checkout-index -a --ignore-skip-worktree-bits --prefix="$EXPORT_DIR/"
+
+# Bootstrap the trusted gate scripts from HEAD when HEAD exists.
+# On an unborn repository (initial commit), fall back to the staged snapshot.
+if git rev-parse --verify HEAD >/dev/null 2>&1; then
+  if ! git archive HEAD -- scripts | tar -x -C "$TRUSTED_DIR"; then
+    echo "ERROR: cannot export the trusted gate from HEAD; refusing to run the gate from the staged snapshot." >&2
+    exit 1
+  fi
+  git archive HEAD -- .githooks 2>/dev/null | tar -x -C "$TRUSTED_DIR" 2>/dev/null || true
+  if [ ! -f "$TRUSTED_DIR/scripts/verify-gate.sh" ] || [ ! -f "$TRUSTED_DIR/scripts/check-repo-hygiene.sh" ]; then
+    echo "ERROR: HEAD does not contain a complete trusted gate (scripts/verify-gate.sh, scripts/check-repo-hygiene.sh); refusing to continue." >&2
+    exit 1
+  fi
+
+  rm -rf "$EXPORT_DIR/scripts" "$EXPORT_DIR/.githooks"
+  cp -a "$TRUSTED_DIR/scripts" "$EXPORT_DIR/scripts"
+  if [ -d "$TRUSTED_DIR/.githooks" ]; then
+    cp -a "$TRUSTED_DIR/.githooks" "$EXPORT_DIR/.githooks"
+  fi
+else
+  echo "WARN: unborn HEAD detected (initial commit); running gate scripts from staged snapshot." >&2
+fi
+
+ABS_GIT_DIR="$(git rev-parse --absolute-git-dir)"
+(
+  cd "$EXPORT_DIR"
+  GIT_DIR="$ABS_GIT_DIR" \
+  GIT_WORK_TREE="$EXPORT_DIR" \
+  POLARARK_GATE_IN_SNAPSHOT=1 \
+  POLARARK_GATE_TRUSTED_SCRIPTS=1 \
+  POLARARK_DEP_CHANGED="$DEP_CHANGED" \
+  bash scripts/verify-gate.sh
+)

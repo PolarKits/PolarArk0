@@ -1,0 +1,73 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core-crypto",
+    "crates/core-vault",
+    "crates/plugin-abi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.97"
+authors = ["PolarKits"]
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "warn"
+expect_used = "warn"
+
+[workspace.dependencies]
+# Core async & serialization (external-dep & native-exception policy in docs/architecture/5-external-dependencies.md)
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+toml = "1.2.3"
+thiserror = "2.0.21"
+anyhow = "1.0.105"
+tracing = "0.1.44"
+uuid = { version = "1.29.3", features = ["v7", "serde"] }
+bytes = "1.12.2"
+futures = "0.3.34"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "stream", "http2"] }
+rustls = { version = "0.23.38", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+quick-xml = "0.42.0"
+
+# Pure-Rust cryptography & secure storage
+argon2 = "0.6.0"
+hkdf = "0.13.0"
+sha2 = "0.11.3"
+chacha20poly1305 = "0.11.0"
+aes-gcm = "0.11.1"
+ed25519-dalek = "3.0.0"
+x25519-dalek = "3.0.0"
+zeroize = { version = "1.9.2", features = ["derive"] }
+rand = "0.10.4"
+keyring = "4.2.0"
+
+# Unified Rust database, remote, file & sandbox stack (feature-gated per platform & profile)
+rusqlite = { version = "0.43.0", features = ["bundled"] } # bundled 已注册为原生例外，内置 FTS5
+tokio-postgres = "0.7.18"
+tokio-postgres-rustls = "0.14.0"
+mysql_async = { version = "0.37.1", default-features = false, features = ["default-rustls-no-provider"] }
+# oracledb / oracle-rs / dm-pure: pending M4 zero-aws-lc-rs audit & real-DB regression, see 5-external-dependencies.md
+tiberius-ng = { version = "0.13.2", default-features = false, features = ["tds80", "tokio", "rustls-no-provider"] }
+sqlparser = "0.64.0"
+russh = { version = "0.65.4", default-features = false, features = ["flate2", "rsa", "ring"] }
+russh-sftp = "4.0.0"
+ironrdp = "0.17.0"
+serial2-tokio = "0.1.26"
+suppaftp = { version = "13.1.0", default-features = false, features = ["tokio-rustls-ring"] }
+opendal = { version = "0.59.5", default-features = false, features = ["services-webdav", "services-s3", "executors-tokio", "http-transport-reqwest-rustls-no-provider"] }
+wasmtime = "51.0.0"
+wasmtime-wasi = "51.0.0"
+wasmtime-wasi-http = "51.0.0"
+sm2 = "0.14.0"
+sm3 = "0.5.0"
+sm4 = "0.6.0"

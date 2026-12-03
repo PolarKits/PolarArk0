@@ -1,0 +1,96 @@
+name: 开发任务（Dev Task）
+description: 常规功能、驱动或前端开发任务
+title: ""
+labels: ["type:task"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **标题规范**：请使用 `<scope>: <简明任务标题>`（例如 `core-crypto: 2SKD 密钥派生与三层信封加密`），无需手写编号前缀，GitHub 原生 `#<编号>` 即为唯一任务 ID。
+        >
+        > **开发约束**：
+        > 1. 遵守 `AGENTS.md` 与 `docs/process/workflow.md`。
+        > 2. 禁止在仓内新建 `REPORT.md`/`SUMMARY.md`；临时文件仅放 `.scratch/issues/<编号>/`。
+        > 3. 严禁引入 `docs/architecture/5-external-dependencies.md` 禁止的外部依赖。
+        > 4. 提交 PR 前必须运行 `bash scripts/verify-gate.sh`，且严禁 Claude/Anthropic 署名提交。
+
+  - type: dropdown
+    id: milestone
+    attributes:
+      label: 所属里程碑（Milestone）
+      options:
+        - M0
+        - M1
+        - M2
+        - M3
+        - M4
+        - M5
+        - M6
+        - M7
+    validations:
+      required: true
+
+  - type: dropdown
+    id: role
+    attributes:
+      label: 负责角色（Worker Role）
+      options:
+        - Backend Worker (Rust)
+        - Frontend Worker (SolidJS)
+        - Orchestrator / Contract
+    validations:
+      required: true
+
+  - type: textarea
+    id: scope
+    attributes:
+      label: 目标与范围（Scope）
+      description: 精确列出允许修改的目录/文件与核心交付内容
+      placeholder: |
+        - 允许修改：`crates/core-crypto/`
+        - 交付内容：...
+    validations:
+      required: true
+
+  - type: textarea
+    id: non_goals
+    attributes:
+      label: 明确不做（Non-Goals）
+      description: 明确列出本任务禁止扩展的范围
+      placeholder: |
+        - 不修改其他 crate
+    validations:
+      required: true
+
+  - type: textarea
+    id: contract
+    attributes:
+      label: 接口与契约（Contract）
+      description: 涉及的结构体、Trait、IPC 命令、二进制帧结构与错误类型
+      placeholder: |
+        - ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: verification
+    attributes:
+      label: 验收命令（Verification）
+      value: |
+        ```bash
+        bash scripts/verify-gate.sh
+        ```
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 验收检查项（Checklist · 仅供开发与 PR 核对，建单时无需预勾）
+      options:
+        - label: 无任何 todo!()、unimplemented!()、空壳函数或假数据返回
+          required: false
+        - label: 包含失败/异常边界测试用例且未放宽既有断言
+          required: false
+        - label: 提交作者与 Commit Message 不含 Claude/Anthropic 署名
+          required: false

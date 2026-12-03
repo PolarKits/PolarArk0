@@ -1,0 +1,89 @@
+name: Issue Spec Guard
+
+on:
+  issues:
+    types: [opened, edited, reopened, labeled, unlabeled, milestoned, demilestoned]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: "Issue number to re-evaluate"
+        required: true
+        type: number
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: issue-guard-${{ github.event.issue.number || github.event.inputs.issue_number }}
+  cancel-in-progress: false
+
+jobs:
+  validate-issue:
+    name: Validate Issue Spec
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout guard script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Run issue-guard
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const { pathToFileURL } = require("node:url");
+            const path = require("node:path");
+            const modulePath = path.join(
+              process.env.GITHUB_WORKSPACE,
+              ".github",
+              "scripts",
+              "issue-guard.mjs"
+            );
+            const { evaluate, apply } = await import(pathToFileURL(modulePath).href);
+
+            const isDispatch = context.eventName === "workflow_dispatch";
+            const number = isDispatch
+              ? Number(context.payload.inputs && context.payload.inputs.issue_number)
+              : context.payload.issue.number;
+            if (!Number.isInteger(number) || number <= 0) {
+              throw new Error("issue-guard: invalid issue number");
+            }
+            if (!isDispatch && context.payload.issue.pull_request) return;
+
+            const { owner, repo } = context.repo;
+            const { data: issue } = await github.rest.issues.get({
+              owner,
+              repo,
+              issue_number: number,
+            });
+            if (issue.pull_request || String(issue.state || "").toLowerCase() === "closed") return;
+
+            let authorAssociation = issue.author_association;
+            const trusted = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+            if (!trusted.has(String(authorAssociation || "").toUpperCase()) && issue.user && issue.user.login) {
+              try {
+                const perm = await github.rest.repos.getCollaboratorPermissionLevel({
+                  owner,
+                  repo,
+                  username: issue.user.login,
+                });
+                const level = perm && perm.data && perm.data.permission;
+                if (level === "admin" || level === "maintain" || level === "write") {
+                  authorAssociation = "COLLABORATOR";
+                }
+              } catch (_) {
+                // Keep original author_association on fallback.
+              }
+            }
+
+            const result = evaluate({
+              number: issue.number,
+              title: issue.title || "",
+              body: issue.body || "",
+              labels: (issue.labels || []).map((l) => (typeof l === "string" ? l : l.name)),
+              authorAssociation,
+              milestoneTitle: issue.milestone ? issue.milestone.title : null,
+            });
+
+            await apply(github, owner, repo, issue.number, result);
