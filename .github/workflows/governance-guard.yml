@@ -1,35 +1,35 @@
 name: Trusted Governance Approval
 
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+  workflow_run:
+    workflows: ["PolarArk CI Gate"]
+    types: [completed]
   issue_comment:
     types: [created]
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   governance-approval:
     name: Trusted Governance Approval
     concurrency:
-      group: governance-guard-${{ github.event.pull_request.number || github.event.issue.number }}
+      group: governance-guard-${{ github.event.workflow_run.pull_requests[0].number || github.event.issue.number || github.event.workflow_run.head_sha || github.run_id }}
       cancel-in-progress: false
     if: >-
-      github.event_name == 'pull_request_target' ||
+      github.event_name == 'workflow_run' ||
       (github.event_name == 'issue_comment' &&
        github.event.issue.pull_request &&
+       github.event.comment.user.login == 'janssenkm' &&
        (github.event.comment.author_association == 'OWNER' ||
         github.event.comment.author_association == 'MEMBER') &&
-       github.event.comment.user.login == 'janssenkm' &&
-       contains(github.event.comment.body, 'APPROVE-HEAD:'))
+       (contains(github.event.comment.body, 'APPROVE-HEAD:') ||
+        contains(github.event.comment.body, 'AI-CROSS-REVIEW-PASS:')))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
-      pull-requests: read
       issues: read
+      pull-requests: read
       statuses: write
 
     steps:
@@ -46,22 +46,45 @@ jobs:
         with:
           script: |
             const { owner, repo } = context.repo;
-            if (context.eventName === "pull_request_target") {
-              core.setOutput("pr_number", String(context.payload.pull_request.number));
-              core.setOutput("head_sha", String(context.payload.pull_request.head.sha));
+            const isOpenMainPr = (pr) =>
+              pr && pr.state === "open" && pr.base && pr.base.ref === "main";
+            let candidates = [];
+
+            if (context.eventName === "workflow_run") {
+              const run = context.payload.workflow_run;
+              candidates = Array.isArray(run.pull_requests) ? run.pull_requests : [];
+              if (candidates.length === 0) {
+                const { data } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
+                  owner,
+                  repo,
+                  commit_sha: run.head_sha,
+                });
+                candidates = data.filter(isOpenMainPr);
+              }
+            } else {
+              candidates = [{ number: context.payload.issue.number }];
+            }
+
+            for (const candidate of candidates) {
+              const pullNumber = candidate && candidate.number;
+              if (!Number.isInteger(pullNumber)) {
+                continue;
+              }
+              const { data: pr } = await github.rest.pulls.get({
+                owner,
+                repo,
+                pull_number: pullNumber,
+              });
+              if (!isOpenMainPr(pr)) {
+                continue;
+              }
+              core.setOutput("pr_number", String(pr.number));
+              core.setOutput("head_sha", String(pr.head.sha));
               core.setOutput("should_run", "true");
               return;
             }
-            const prNumber = context.payload.issue.number;
-            const { data: pr } = await github.rest.pulls.get({
-              owner,
-              repo,
-              pull_number: prNumber,
-            });
-            const shouldRun = pr.state === "open" && pr.base && pr.base.ref === "main";
-            core.setOutput("pr_number", String(prNumber));
-            core.setOutput("head_sha", String(pr.head.sha));
-            core.setOutput("should_run", shouldRun ? "true" : "false");
+
+            core.setOutput("should_run", "false");
 
       - name: Evaluate protected & high-risk PR approval
         id: evaluate
@@ -101,19 +124,22 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Publish SHA-bound governance commit status
-        if: steps.target.outputs.should_run == 'true'
+        if: always() && steps.target.outputs.should_run == 'true'
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          HEAD_SHA: ${{ steps.target.outputs.head_sha }}
+          STATE: ${{ steps.evaluate.outputs.state || 'failure' }}
+          GOV_DESC: ${{ steps.evaluate.outputs.description || 'Governance approval check failed.' }}
         with:
           script: |
             const { owner, repo } = context.repo;
-            const sha = "${{ steps.target.outputs.head_sha }}";
-            const state = "${{ steps.evaluate.outputs.state }}";
-            const description = process.env.GOV_DESC || "Governance approval check completed.";
+            const state = process.env.STATE;
+            const description = process.env.GOV_DESC;
             const targetUrl = `${process.env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${context.runId}`;
             await github.rest.repos.createCommitStatus({
               owner,
               repo,
-              sha,
+              sha: process.env.HEAD_SHA,
               state,
               context: "polarark/governance-approval",
               description,
@@ -122,5 +148,3 @@ jobs:
             if (state !== "success") {
               core.setFailed(description);
             }
-        env:
-          GOV_DESC: ${{ steps.evaluate.outputs.description }}

@@ -43,7 +43,12 @@
    - WASI 0.2 插件（`wasmtime`：桌面 Cranelift JIT + 移动/鸿蒙 `pulley64`）仅在 `desktop-direct` 开放第三方签名安装，且严禁接触原始数据库凭据；商店热更新规则包必须采用封闭 Schema（仅引用预置检查/动作 ID + 类型化参数 + 资源配额 + Key ID/防回滚版本号），严禁任意脚本、SQL 或 Shell 注入。
 5. **契约先行与独立代码审查**
    - 先冻结 `crates/plugin-abi` 契约并自动生成 `packages/bridge-contract` TypeScript 类型，前后端基于同构 `MockBridgeAdapter` 并行开发并按里程碑完成端到端联调。
-   - 单人类维护者（`@janssenkm`）+ AI 主力自治模式下，常规 PR 须经独立只读跨模型审查（绑定最终 PR HEAD SHA 输出结构化 `PASS`，新提交自动使旧审查失效）；高风险路径与 UI 视觉基线变更由 `@janssenkm` 绑定当前 HEAD SHA 确认放行。
+   - 单人类维护者（`@janssenkm`）+ AI 主力自治模式下，PR 审查与放行按 [ADR-6](docs/adr/ADR-6-ai-cross-review-approval.md) 分级执行，全部绑定最终 PR HEAD SHA，新提交自动使旧审查与放行失效：
+     - **常规 PR**（不触及受保护路径与高风险路径）：GptPlus 或 GptTeam 独立只读审查，绑定当前 40 位 HEAD SHA 输出 `PASS`，可代审代批，审查中的 P0/P1 必须处理。
+     - **高风险 PR**（`crates/core-crypto/`、`crates/core-vault/`、`baselines/`、`plugins/`）：GptPlus 主审 + GLM 对抗审查，交叉辩论后双方针对同一 40 位 HEAD SHA 输出 `PASS` 且无 P0/P1，再由 `@janssenkm` 在 PR 评论或 Review 中发布 `AI-CROSS-REVIEW-PASS: <40-char-sha>` 标记（须同时写明 `Reviewers: GptPlus, GLM` 与 `P0-P1: none`）方可放行。
+     - **受保护文件是例外**：仍必须由 `@janssenkm` 人工添加 `approved:protected` 标签并给出 `APPROVE-HEAD: <40-char-sha>`，AI 交叉审查不能替代。
+     - 最终合并由 `@janssenkm` 执行；UI 视觉基线变更仍由 `@janssenkm` 绑定当前 HEAD SHA 确认放行。
+     - 高风险 PR 的 AI 代批以 ADR-6 的启用前置条件（ADR 合并、`governance-guard` 真实运行成功、`polarark/governance-approval` 加入 `protect-main` 必需检查）全部满足为生效前提，在此之前高风险路径仍由 `@janssenkm` 以 `APPROVE-HEAD` 放行。
 
 ---
 
@@ -67,7 +72,7 @@
    - 阶段总结只输出在对话中、PR 描述或 GitHub Issue；仓内只允许在 `docs/adr/ADR-<n>-<short-topic>.md` 记录架构决策。
    - 严禁在根目录或代码目录新建 `REPORT.md`、`SUMMARY.md`、`NOTES.md`、`FIX_LOG.md`、`TODO.md` 等未授权文件。
 2. **受保护文件锁**
-   - `AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`Cargo.toml`、`rust-toolchain.toml`、`clippy.toml`、`.clippy.toml`、`rustfmt.toml`、`.rustfmt.toml`、`deny.toml`、`LICENSE`、`LICENSE-MIT`、`LICENSE-APACHE`、`package.json`、`pnpm-workspace.yaml`、`.cargo/*`、`docs/architecture/*`、`docs/process/*`、`docs/adr/*`、`docs/benchmarks/*`、`docs/milestones/*`、`scripts/*`、`.githooks/*`、`.claude/*`、`.github/*` 受提交检查保护，普通开发任务严禁擅自修改。仅在关联的 `type:adr` Issue 获维护者同意后，方可使用 `ALLOW_PROTECTED_EDIT=1` 提交；对应 PR 须由维护者加上 `approved:protected` 标签，否则 CI 阻断。
+   - `AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`Cargo.toml`、`rust-toolchain.toml`、`clippy.toml`、`.clippy.toml`、`rustfmt.toml`、`.rustfmt.toml`、`deny.toml`、`LICENSE`、`LICENSE-MIT`、`LICENSE-APACHE`、`package.json`、`pnpm-workspace.yaml`、`.cargo/*`、`docs/architecture/*`、`docs/process/*`、`docs/adr/*`、`docs/benchmarks/*`、`docs/milestones/*`、`scripts/*`、`.githooks/*`、`.claude/*`、`.github/*` 受提交检查保护，普通开发任务严禁擅自修改。仅在关联的 `type:adr` Issue 获维护者同意后，方可使用 `ALLOW_PROTECTED_EDIT=1` 提交；对应 PR 须由维护者加上 `approved:protected` 标签，并在 PR issue comment 或 review 中给出匹配当前 HEAD 的 `APPROVE-HEAD: <40-char-sha>`，否则 CI 阻断；AI 交叉审查标记不能替代该人工批准。
    - 严禁使用 `git commit --no-verify`、篡改 `core.hooksPath` 或削弱根 `Cargo.toml` 的 `todo = "deny"` / `unimplemented = "deny"`。
 3. **`.scratch/` 唯一临时目录骨架**
    - 所有草稿、计划、日志、原始采集输出与临时脚本**只能**按以下结构存放在 `.scratch/`（已 `.gitignore`，永不入库），禁止在 `.scratch/` 根目录散放文件，禁止在 `.scratch/` 内嵌套克隆仓库或存放 `.bundle` 历史备份：
