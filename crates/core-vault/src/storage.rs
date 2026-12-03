@@ -11,7 +11,12 @@
 //! index from ciphertext before returning; [`VaultStore::unlock_paused`] is
 //! available for bounded, resumable rebuilds.
 
+use crate::Graph;
 use crate::frame::{EnvelopeFrame, FrameError};
+use crate::graph_snapshot::{
+    self, GRAPH_SNAPSHOT_ITEM_ID, GRAPH_SNAPSHOT_ITEM_TYPE, GRAPH_SNAPSHOT_SCHEMA_VERSION,
+    SnapshotError,
+};
 use core_crypto::{
     CipherSuite, CryptoError, DataEncryptionKey, ItemContext, KdfBudget, KdfParams, KeySlot,
     SecretKey, VaultKey, VaultKeyAad, VaultRootKey, VrkAad, derive_muk, generate_vault_salt,
@@ -38,10 +43,13 @@ pub const INITIAL_VK_VERSION: u64 = 1;
 pub const MAX_REBUILD_BATCH_ITEMS: usize = 128;
 /// Maximum aggregate plaintext bytes committed in one rebuild batch.
 pub const MAX_REBUILD_BATCH_PLAINTEXT_BYTES: usize = 4 * 1024 * 1024;
+/// Default hard limit for one plaintext item payload.
+pub const DEFAULT_MAX_PLAINTEXT_BYTES: usize = 64 * 1024 * 1024;
 
 const STORAGE_FORMAT_VERSION: u16 = 1;
 const KEY_SLOT_ID: &[u8] = b"polarark/local-personal-key-slot/v1";
 const KEY_ENVELOPE_SCHEMA_VERSION: u32 = 0;
+const MAX_KEY_ENVELOPE_BYTES: i64 = 1024;
 
 const SCHEMA: &str = "
 CREATE TABLE vault_info (
@@ -93,7 +101,7 @@ BEGIN
 END;
 ";
 
-const REBUILD_QUERY: &str = "
+const REBUILD_QUERY_START: &str = "
 SELECT i.item_id, i.item_type, i.revision, i.tombstone, i.vk_version, i.payload_frame
 FROM items AS i
 WHERE i.item_type = ?1
@@ -103,12 +111,21 @@ WHERE i.item_type = ?1
       FROM items AS history
       WHERE history.item_id = i.item_id
   )
-  AND (
-      ?2 IS NULL
-      OR i.item_id > ?2
-      OR (i.item_id = ?2 AND i.revision > ?3)
+ORDER BY i.item_id
+";
+
+const REBUILD_QUERY_AFTER: &str = "
+SELECT i.item_id, i.item_type, i.revision, i.tombstone, i.vk_version, i.payload_frame
+FROM items AS i
+WHERE i.item_type = ?1
+  AND i.tombstone = 0
+  AND i.revision = (
+      SELECT MAX(history.revision)
+      FROM items AS history
+      WHERE history.item_id = i.item_id
   )
-ORDER BY i.item_id, i.revision
+  AND i.item_id > ?2
+ORDER BY i.item_id
 ";
 
 const SELECT_REVISION: &str = "
@@ -189,6 +206,23 @@ pub enum StoreError {
     /// The persistent revision succeeded but its cache update failed.
     #[error("revision persisted but FTS5 update failed; rebuild required: {0}")]
     IndexUpdateFailed(#[source] rusqlite::Error),
+    /// The in-memory index was built before another connection changed the vault.
+    #[error("FTS5 index is stale; restart the rebuild before searching or appending")]
+    StaleIndex,
+    /// A caller-supplied memory-pressure callback cancelled a read before allocation.
+    #[error("memory pressure requested cancellation before ciphertext allocation")]
+    MemoryPressure,
+    /// A plaintext item exceeds the configured hard limit.
+    #[error("item payload is too large: {actual} bytes (limit {limit})")]
+    PayloadTooLarge {
+        /// Declared or supplied plaintext size.
+        actual: usize,
+        /// Configured maximum plaintext size.
+        limit: usize,
+    },
+    /// Graph snapshot encoding, decoding or validation failed.
+    #[error("graph snapshot error: {0}")]
+    GraphSnapshot(#[from] SnapshotError),
 }
 
 /// Result type for encrypted vault storage operations.
@@ -439,10 +473,26 @@ struct StoredRevision {
     payload_frame: Vec<u8>,
 }
 
-impl StoredRevision {
-    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+struct StoredRevisionRef<'a> {
+    item_id: String,
+    item_type: String,
+    revision: u64,
+    tombstone: bool,
+    vk_version: u64,
+    payload_frame: &'a [u8],
+}
+
+impl<'a> StoredRevisionRef<'a> {
+    fn from_row(row: &'a rusqlite::Row<'a>) -> rusqlite::Result<Self> {
         let revision = row.get::<_, i64>(2)?;
         let vk_version = row.get::<_, i64>(4)?;
+        let payload_frame = row.get_ref(5)?.as_blob().map_err(|_| {
+            rusqlite::Error::InvalidColumnType(
+                5,
+                "payload_frame".into(),
+                rusqlite::types::Type::Blob,
+            )
+        })?;
         Ok(Self {
             item_id: row.get(0)?,
             item_type: row.get(1)?,
@@ -461,8 +511,19 @@ impl StoredRevision {
                     rusqlite::types::Type::Integer,
                 )
             })?,
-            payload_frame: row.get(5)?,
+            payload_frame,
         })
+    }
+
+    fn into_owned(self) -> StoredRevision {
+        StoredRevision {
+            item_id: self.item_id,
+            item_type: self.item_type,
+            revision: self.revision,
+            tombstone: self.tombstone,
+            vk_version: self.vk_version,
+            payload_frame: self.payload_frame.to_vec(),
+        }
     }
 }
 
@@ -478,6 +539,7 @@ struct RebuildContext<'a> {
     fts_rowids: &'a mut HashMap<String, i64>,
     vault_id: &'a [u8],
     vault_key: &'a VaultKey,
+    max_plaintext_bytes: usize,
 }
 
 /// An unlocked vault session with a private in-memory FTS5 index.
@@ -490,6 +552,8 @@ pub struct VaultStore {
     vk_version: u64,
     cursor: RebuildCursor,
     index_complete: bool,
+    indexed_data_version: Option<i64>,
+    max_plaintext_bytes: usize,
 }
 
 impl VaultStore {
@@ -550,6 +614,7 @@ impl VaultStore {
         .encode()?;
 
         let conn = open_persistent(path, true)?;
+        restrict_vault_permissions(path)?;
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(SCHEMA)?;
         tx.pragma_update(None, "user_version", STORAGE_FORMAT_VERSION)?;
@@ -574,6 +639,7 @@ impl VaultStore {
             ],
         )?;
         tx.commit()?;
+        let indexed_data_version = Some(read_data_version(&conn)?);
         let fts = open_fts()?;
         Ok(Self {
             conn,
@@ -584,6 +650,8 @@ impl VaultStore {
             vk_version,
             cursor: RebuildCursor::default(),
             index_complete: true,
+            indexed_data_version,
+            max_plaintext_bytes: DEFAULT_MAX_PLAINTEXT_BYTES,
         })
     }
 
@@ -648,6 +716,8 @@ impl VaultStore {
             vk_version: slot.vk_version,
             cursor: RebuildCursor::default(),
             index_complete: false,
+            indexed_data_version: None,
+            max_plaintext_bytes: DEFAULT_MAX_PLAINTEXT_BYTES,
         })
     }
 
@@ -663,31 +733,64 @@ impl VaultStore {
         self.vk_version
     }
 
+    /// Returns the configured per-item plaintext hard limit.
+    #[must_use]
+    pub const fn max_plaintext_bytes(&self) -> usize {
+        self.max_plaintext_bytes
+    }
+
+    /// Sets the per-item plaintext hard limit used before allocation or decryption.
+    pub fn set_max_plaintext_bytes(&mut self, limit: usize) -> VaultResult<()> {
+        if limit == 0 {
+            return Err(StoreError::InvalidInput(
+                "maximum plaintext bytes must be greater than zero",
+            ));
+        }
+        self.max_plaintext_bytes = limit;
+        Ok(())
+    }
+
     /// Returns the last committed rebuild cursor.
     #[must_use]
     pub fn rebuild_cursor(&self) -> &RebuildCursor {
         &self.cursor
     }
 
-    /// Returns whether search covers every current, non-tombstone Markdown note.
+    /// Returns whether search covers every current, non-tombstone Markdown note
+    /// and no other connection has committed since the index was built.
     #[must_use]
-    pub const fn is_index_complete(&self) -> bool {
-        self.index_complete
+    pub fn is_index_complete(&self) -> bool {
+        self.index_complete && self.index_is_fresh()
+    }
+
+    fn index_is_fresh(&self) -> bool {
+        match read_data_version(&self.conn) {
+            Ok(current) => self.indexed_data_version == Some(current),
+            Err(_) => false,
+        }
+    }
+
+    fn ensure_index_fresh(&self) -> VaultResult<()> {
+        if self.index_complete && !self.index_is_fresh() {
+            return Err(StoreError::StaleIndex);
+        }
+        Ok(())
     }
 
     /// Returns the number of item rows currently committed to the memory index.
     pub fn indexed_item_count(&self) -> VaultResult<usize> {
+        self.ensure_index_fresh()?;
         Ok(self.fts_rowids.len())
     }
 
     /// Clears the memory index and resets the cursor for a full rebuild.
     pub fn restart_rebuild(&mut self) -> VaultResult<()> {
-        let tx = self.fts.unchecked_transaction()?;
-        tx.execute("DELETE FROM notes_fts", [])?;
-        tx.commit()?;
+        let fts = open_fts()?;
+        self.fts = fts;
         self.fts_rowids.clear();
         self.cursor = RebuildCursor::default();
         self.index_complete = false;
+        self.indexed_data_version = None;
         Ok(())
     }
 
@@ -723,6 +826,7 @@ impl VaultStore {
             cursor
         };
         self.index_complete = false;
+        self.indexed_data_version = None;
         self.rebuild_from(next_cursor, max_batches, memory_pressure)
     }
 
@@ -743,14 +847,17 @@ impl VaultStore {
             ));
         }
         if self.index_complete {
-            return Ok(RebuildProgress {
-                batches: 0,
-                items: 0,
-                plaintext_bytes: 0,
-                cursor: self.cursor.clone(),
-                complete: true,
-                interrupted: false,
-            });
+            if self.index_is_fresh() {
+                return Ok(RebuildProgress {
+                    batches: 0,
+                    items: 0,
+                    plaintext_bytes: 0,
+                    cursor: self.cursor.clone(),
+                    complete: true,
+                    interrupted: false,
+                });
+            }
+            self.restart_rebuild()?;
         }
         self.rebuild_from(self.cursor.clone(), max_batches, memory_pressure)
     }
@@ -761,16 +868,34 @@ impl VaultStore {
         max_batches: usize,
         mut memory_pressure: impl FnMut() -> bool,
     ) -> VaultResult<RebuildProgress> {
+        let data_version_before = read_data_version(&self.conn)?;
         let context = RebuildContext {
             conn: &self.conn,
             fts: &mut self.fts,
             fts_rowids: &mut self.fts_rowids,
             vault_id: &self.vault_id,
             vault_key: &self.vault_key,
+            max_plaintext_bytes: self.max_plaintext_bytes,
         };
-        let progress = run_rebuild(context, &start, max_batches, &mut memory_pressure)?;
+        let progress = match run_rebuild(context, &start, max_batches, &mut memory_pressure) {
+            Ok(progress) => progress,
+            Err(error) => {
+                self.restart_rebuild()?;
+                return Err(error);
+            }
+        };
+        let data_version_after = read_data_version(&self.conn)?;
+        if data_version_before != data_version_after {
+            self.restart_rebuild()?;
+            return Err(StoreError::StaleIndex);
+        }
         self.cursor = progress.cursor.clone();
         self.index_complete = progress.complete;
+        self.indexed_data_version = if progress.complete {
+            Some(data_version_after)
+        } else {
+            None
+        };
         Ok(progress)
     }
 
@@ -782,8 +907,15 @@ impl VaultStore {
     /// API. Writes and searches require a complete in-memory index so a rebuild
     /// cursor cannot race with concurrent mutations.
     pub fn append_revision(&mut self, input: RevisionInput<'_>) -> VaultResult<AppendedRevision> {
+        self.ensure_index_fresh()?;
         if !self.index_complete {
             return Err(StoreError::IndexNotReady);
+        }
+        if input.plaintext.len() > self.max_plaintext_bytes {
+            return Err(StoreError::PayloadTooLarge {
+                actual: input.plaintext.len(),
+                limit: self.max_plaintext_bytes,
+            });
         }
         if input.item_id.is_empty() {
             return Err(StoreError::InvalidInput("item_id must not be empty"));
@@ -864,6 +996,7 @@ impl VaultStore {
         {
             self.index_complete = false;
             self.cursor = RebuildCursor::default();
+            self.indexed_data_version = None;
             return Err(StoreError::IndexUpdateFailed(error));
         }
         Ok(AppendedRevision {
@@ -873,27 +1006,52 @@ impl VaultStore {
         })
     }
 
-    /// Reads and authenticates one historical revision.
+    /// Reads and authenticates one historical revision with a no-op pressure
+    /// callback. Use [`VaultStore::read_revision_with_pressure`] to cancel
+    /// before ciphertext allocation.
     pub fn read_revision(&self, item_id: &str, revision: u64) -> VaultResult<DecryptedRevision> {
+        self.read_revision_with_pressure(item_id, revision, || false)
+    }
+
+    /// Reads and authenticates one historical revision. The callback runs
+    /// after borrowed frame inspection and before the ciphertext BLOB is
+    /// materialized or decrypted; returning `true` cancels the read.
+    pub fn read_revision_with_pressure(
+        &self,
+        item_id: &str,
+        revision: u64,
+        mut memory_pressure: impl FnMut() -> bool,
+    ) -> VaultResult<DecryptedRevision> {
         let revision_db = sqlite_integer(revision)?;
-        let stored = self
-            .conn
-            .query_row(SELECT_REVISION, params![item_id, revision_db], |row| {
-                StoredRevision::from_row(row)
-            })
-            .map_err(|error| match error {
-                rusqlite::Error::QueryReturnedNoRows => StoreError::MissingRevision {
+        let stored = {
+            let mut statement = self.conn.prepare(SELECT_REVISION)?;
+            let mut rows = statement.query(params![item_id, revision_db])?;
+            let Some(row) = rows.next()? else {
+                return Err(StoreError::MissingRevision {
                     item_id: item_id.to_owned(),
                     revision,
-                },
-                other => StoreError::Sqlite(other),
-            })?;
+                });
+            };
+            let stored = StoredRevisionRef::from_row(row)?;
+            validate_payload_for_read(&stored, self.max_plaintext_bytes, &mut memory_pressure)?;
+            stored.into_owned()
+        };
         self.decrypt_stored(stored)
     }
 
     /// Reads the maximum revision for an item, including a tombstone revision.
     /// Returns `None` when the item does not exist.
     pub fn current_revision(&self, item_id: &str) -> VaultResult<Option<DecryptedRevision>> {
+        self.current_revision_with_pressure(item_id, || false)
+    }
+
+    /// Reads the maximum revision with a pressure callback invoked before the
+    /// revision's ciphertext BLOB is materialized.
+    pub fn current_revision_with_pressure(
+        &self,
+        item_id: &str,
+        memory_pressure: impl FnMut() -> bool,
+    ) -> VaultResult<Option<DecryptedRevision>> {
         let mut statement = self.conn.prepare(
             "SELECT revision FROM items WHERE item_id = ?1 ORDER BY revision DESC LIMIT 1",
         )?;
@@ -904,11 +1062,61 @@ impl VaultStore {
         let revision = row.get::<_, i64>(0)?;
         let revision = u64::try_from(revision)
             .map_err(|_| StoreError::InvalidMetadata("negative item revision"))?;
-        self.read_revision(item_id, revision).map(Some)
+        drop(rows);
+        drop(statement);
+        self.read_revision_with_pressure(item_id, revision, memory_pressure)
+            .map(Some)
+    }
+
+    /// Persists the current graph as one encrypted snapshot item. Credential
+    /// secrets are embedded in the encrypted payload, never in routing columns
+    /// or snapshot JSON metadata.
+    pub fn save_graph_snapshot(&mut self, graph: &Graph) -> VaultResult<AppendedRevision> {
+        self.ensure_index_fresh()?;
+        if !self.index_complete {
+            return Err(StoreError::IndexNotReady);
+        }
+        let revision = self.next_revision(GRAPH_SNAPSHOT_ITEM_ID)?;
+        let plaintext = graph_snapshot::encode(graph)?;
+        self.append_revision(RevisionInput::new(
+            GRAPH_SNAPSHOT_ITEM_ID,
+            GRAPH_SNAPSHOT_ITEM_TYPE,
+            revision,
+            GRAPH_SNAPSHOT_SCHEMA_VERSION,
+            CipherSuite::XChaCha20Poly1305,
+            plaintext.as_slice(),
+        ))
+    }
+
+    /// Restores the latest graph snapshot, or returns `None` when absent.
+    pub fn restore_graph(&self) -> VaultResult<Option<Graph>> {
+        self.restore_graph_with_pressure(|| false)
+    }
+
+    /// Restores the latest graph snapshot with a pressure callback invoked
+    /// before the encrypted snapshot BLOB is materialized.
+    pub fn restore_graph_with_pressure(
+        &self,
+        mut memory_pressure: impl FnMut() -> bool,
+    ) -> VaultResult<Option<Graph>> {
+        let Some(snapshot) =
+            self.current_revision_with_pressure(GRAPH_SNAPSHOT_ITEM_ID, &mut memory_pressure)?
+        else {
+            return Ok(None);
+        };
+        if snapshot.item_type != GRAPH_SNAPSHOT_ITEM_TYPE
+            || snapshot.schema_version != GRAPH_SNAPSHOT_SCHEMA_VERSION
+        {
+            return Err(StoreError::InvalidMetadata(
+                "graph snapshot item type or schema version mismatch",
+            ));
+        }
+        Ok(Some(graph_snapshot::decode(&snapshot.plaintext)?))
     }
 
     /// Searches the complete in-memory index and returns encrypted-store routes.
     pub fn search(&self, query: &str, limit: usize) -> VaultResult<Vec<SearchHit>> {
+        self.ensure_index_fresh()?;
         if !self.index_complete {
             return Err(StoreError::IndexNotReady);
         }
@@ -955,6 +1163,22 @@ impl VaultStore {
             .close()
             .map_err(|(_, error)| StoreError::Sqlite(error))?;
         Ok(())
+    }
+
+    fn next_revision(&self, item_id: &str) -> VaultResult<u64> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT MAX(revision) FROM items WHERE item_id = ?1")?;
+        let max = statement.query_row([item_id], |row| row.get::<_, Option<i64>>(0))?;
+        match max {
+            None => Ok(1),
+            Some(max) => {
+                let max = u64::try_from(max)
+                    .map_err(|_| StoreError::InvalidMetadata("negative item revision"))?;
+                max.checked_add(1)
+                    .ok_or(StoreError::InvalidMetadata("item revision exhausted"))
+            }
+        }
     }
 
     fn decrypt_stored(&self, stored: StoredRevision) -> VaultResult<DecryptedRevision> {
@@ -1026,7 +1250,54 @@ fn storage_version(conn: &Connection) -> VaultResult<i64> {
         .map_err(StoreError::from)
 }
 
+fn read_data_version(conn: &Connection) -> VaultResult<i64> {
+    conn.query_row("PRAGMA data_version", [], |row| row.get(0))
+        .map_err(StoreError::from)
+}
+
+fn validate_payload_for_read(
+    stored: &StoredRevisionRef<'_>,
+    limit: usize,
+    memory_pressure: &mut dyn FnMut() -> bool,
+) -> VaultResult<usize> {
+    let metadata = EnvelopeFrame::inspect(stored.payload_frame)?;
+    let plaintext_len = metadata
+        .plaintext_len()
+        .ok_or(StoreError::InvalidMetadata("ciphertext lacks an AEAD tag"))?;
+    if plaintext_len > limit {
+        return Err(StoreError::PayloadTooLarge {
+            actual: plaintext_len,
+            limit,
+        });
+    }
+    if memory_pressure() {
+        return Err(StoreError::MemoryPressure);
+    }
+    Ok(plaintext_len)
+}
+
+#[cfg(unix)]
+fn restrict_vault_permissions(path: &Path) -> VaultResult<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let permissions = std::fs::Permissions::from_mode(0o600);
+    std::fs::set_permissions(path, permissions)?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn restrict_vault_permissions(_path: &Path) -> VaultResult<()> {
+    Ok(())
+}
+
 fn load_key_slot(conn: &Connection) -> VaultResult<KeySlotRecord> {
+    let (vrk_frame_len, vk_frame_len) = conn.query_row(
+        "SELECT length(vrk_frame), length(vk_frame) FROM vault_info WHERE id = 1",
+        [],
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+    )?;
+    if vrk_frame_len > MAX_KEY_ENVELOPE_BYTES || vk_frame_len > MAX_KEY_ENVELOPE_BYTES {
+        return Err(StoreError::InvalidMetadata("key envelope frame too large"));
+    }
     let (
         vault_id,
         key_id,
@@ -1174,10 +1445,17 @@ fn run_rebuild(
         fts_rowids,
         vault_id,
         vault_key,
+        max_plaintext_bytes,
     } = context;
-    let revision = sqlite_integer(start.revision)?;
-    let mut statement = conn.prepare(REBUILD_QUERY)?;
-    let mut rows = statement.query(params![NOTE_ITEM_TYPE, &start.item_id, revision])?;
+    let mut statement = if start.item_id.is_some() {
+        conn.prepare(REBUILD_QUERY_AFTER)?
+    } else {
+        conn.prepare(REBUILD_QUERY_START)?
+    };
+    let mut rows = match &start.item_id {
+        Some(item_id) => statement.query(params![NOTE_ITEM_TYPE, item_id])?,
+        None => statement.query(params![NOTE_ITEM_TYPE])?,
+    };
     let mut committed_cursor = start.clone();
     let mut batch: Vec<IndexedRevision> = Vec::new();
     let mut batch_bytes = 0_usize;
@@ -1186,11 +1464,17 @@ fn run_rebuild(
     let mut plaintext_bytes = 0_usize;
 
     while let Some(row) = rows.next()? {
-        let stored = StoredRevision::from_row(row)?;
-        let metadata = EnvelopeFrame::inspect(&stored.payload_frame)?;
+        let stored = StoredRevisionRef::from_row(row)?;
+        let metadata = EnvelopeFrame::inspect(stored.payload_frame)?;
         let item_plaintext_len = metadata
             .plaintext_len()
             .ok_or(StoreError::InvalidMetadata("ciphertext lacks an AEAD tag"))?;
+        if item_plaintext_len > max_plaintext_bytes {
+            return Err(StoreError::PayloadTooLarge {
+                actual: item_plaintext_len,
+                limit: max_plaintext_bytes,
+            });
+        }
         let batch_full = !batch.is_empty()
             && (batch.len() >= MAX_REBUILD_BATCH_ITEMS
                 || batch_bytes > MAX_REBUILD_BATCH_PLAINTEXT_BYTES
@@ -1236,7 +1520,7 @@ fn run_rebuild(
 
         let cursor_item_id = stored.item_id.clone();
         let cursor_revision = stored.revision;
-        let plaintext = decrypt_stored(conn, vault_id, vault_key, stored)?.plaintext;
+        let plaintext = decrypt_stored(conn, vault_id, vault_key, stored.into_owned())?.plaintext;
         std::str::from_utf8(&plaintext).map_err(|_| StoreError::InvalidNoteUtf8)?;
         committed_cursor = RebuildCursor {
             item_id: Some(cursor_item_id.clone()),
@@ -1353,8 +1637,39 @@ fn commit_batch(
 
 #[cfg(test)]
 mod tests {
-    use super::checked_add_counter;
+    use super::{NOTE_ITEM_TYPE, REBUILD_QUERY_AFTER, checked_add_counter};
     use crate::StoreError;
+    use core_crypto::{CipherSuite, KdfBudget, KdfParams, SecretKey};
+    use rusqlite::{Connection, params};
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "polarark-core-vault-unit-{label}-{}-{nonce}",
+                std::process::id()
+            ));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn db(&self) -> PathBuf {
+            self.0.join(super::VAULT_DATABASE_NAME)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn cumulative_counters_reject_overflow() {
@@ -1363,5 +1678,117 @@ mod tests {
             checked_add_counter(usize::MAX, 1),
             Err(StoreError::InvalidMetadata("rebuild counter overflow"))
         ));
+    }
+
+    #[test]
+    fn rebuild_query_plan_uses_primary_key_search_with_4096_rows() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE items (
+                item_id TEXT NOT NULL,
+                item_type TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                tombstone INTEGER NOT NULL,
+                vk_version INTEGER NOT NULL,
+                payload_frame BLOB NOT NULL,
+                PRIMARY KEY (item_id, revision)
+             ) WITHOUT ROWID;",
+        )
+        .unwrap();
+        {
+            let tx = conn.unchecked_transaction().unwrap();
+            let mut insert = tx
+                .prepare("INSERT INTO items VALUES (?1, ?2, 1, 0, 1, x'')")
+                .unwrap();
+            for index in 0..4096 {
+                insert
+                    .execute(params![format!("note-{index:04}"), NOTE_ITEM_TYPE])
+                    .unwrap();
+            }
+            drop(insert);
+            tx.commit().unwrap();
+        }
+        let mut statement = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {REBUILD_QUERY_AFTER}"))
+            .unwrap();
+        let plan = statement
+            .query_map(params![NOTE_ITEM_TYPE, "note-2048"], |row| {
+                row.get::<_, String>(3)
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|detail| detail.contains("SEARCH i") && detail.contains("item_id>?")),
+            "unexpected query plan: {plan:?}"
+        );
+        assert!(
+            plan.iter().all(|detail| !detail.contains("SCAN i")),
+            "outer items access must not scan: {plan:?}"
+        );
+    }
+
+    #[test]
+    fn failed_fts_batch_rolls_back_rows_and_cursor() {
+        let dir = TestDir::new("fts-failure");
+        let secret_key = SecretKey::generate();
+        let password = "unit-test-password";
+        let credentials = super::VaultCredentials {
+            master_password: password,
+            secret_key: &secret_key,
+        };
+        let kdf = KdfParams {
+            memory_kib: 19 * 1024,
+            iterations: 2,
+            parallelism: 1,
+        };
+        let budget = KdfBudget::with_memory_limit(kdf.memory_kib);
+        let mut store =
+            super::VaultStore::create(dir.db(), b"unit-vault", credentials, kdf, &budget).unwrap();
+        for index in 0..129 {
+            store
+                .append_revision(super::RevisionInput::note(
+                    &format!("note-{index:03}"),
+                    1,
+                    1,
+                    CipherSuite::XChaCha20Poly1305,
+                    format!("failure needle{index}").as_bytes(),
+                ))
+                .unwrap();
+        }
+        store.close().unwrap();
+        let mut store = super::VaultStore::unlock_paused(
+            dir.db(),
+            super::VaultCredentials {
+                master_password: password,
+                secret_key: &secret_key,
+            },
+            &budget,
+        )
+        .unwrap();
+        let first = store.rebuild_index(1, || false).unwrap();
+        assert_eq!(first.items, 128);
+        assert_eq!(store.indexed_item_count().unwrap(), 128);
+
+        store
+            .fts
+            .execute_batch(
+                "CREATE TRIGGER fail_fts_data
+                 BEFORE INSERT ON notes_fts_data
+                 BEGIN
+                     SELECT RAISE(ABORT, 'injected FTS failure');
+                 END;",
+            )
+            .unwrap();
+        assert!(store.rebuild_index(1, || false).is_err());
+        assert_eq!(store.rebuild_cursor(), &super::RebuildCursor::default());
+        assert_eq!(store.indexed_item_count().unwrap(), 0);
+        assert!(!store.is_index_complete());
+
+        let recovered = store.rebuild_index(usize::MAX, || false).unwrap();
+        assert!(recovered.complete);
+        assert_eq!(recovered.items, 129);
+        assert_eq!(store.indexed_item_count().unwrap(), 129);
     }
 }

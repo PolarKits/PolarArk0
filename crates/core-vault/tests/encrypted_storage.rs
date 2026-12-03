@@ -5,8 +5,10 @@
 
 use core_crypto::{CipherSuite, CryptoError, KdfBudget, KdfParams, SecretKey, validate_kdf_format};
 use core_vault::{
-    MAX_REBUILD_BATCH_ITEMS, MAX_REBUILD_BATCH_PLAINTEXT_BYTES, NOTE_ITEM_TYPE, RebuildCursor,
-    RevisionInput, SearchHit, StoreError, VAULT_DATABASE_NAME, VaultCredentials, VaultStore,
+    Asset, AssetKind, ConnectionConfig, Credential, DEFAULT_MAX_PLAINTEXT_BYTES, Graph, Group,
+    GroupPolicy, Hlc, InheritPolicy, MAX_REBUILD_BATCH_ITEMS, MAX_REBUILD_BATCH_PLAINTEXT_BYTES,
+    NOTE_ITEM_TYPE, RebuildCursor, RevisionInput, SafetyTier, SearchHit, Secret, StoreError,
+    VAULT_DATABASE_NAME, VaultCredentials, VaultStore,
 };
 use rusqlite::Connection;
 use std::cell::Cell;
@@ -189,6 +191,77 @@ fn table_columns(conn: &Connection, table: &str) -> Vec<(String, i64)> {
 }
 
 #[test]
+fn graph_snapshot_reopens_restores_secrets_and_resolves_inheritance() {
+    let dir = TestDir::new("graph-snapshot");
+    let (mut store, secret_key, password) = create_store(&dir);
+    let mut graph = Graph::new();
+    graph
+        .add_group(Group {
+            id: "group-root".into(),
+            name: "Root".into(),
+            parent: None,
+            policy: GroupPolicy {
+                credential_ref: InheritPolicy::Override("credential-1".into()),
+                safety_tier: InheritPolicy::Override(SafetyTier::Production),
+                ..GroupPolicy::default()
+            },
+            deleted_at: None,
+            conflict_hlc: Hlc::ORIGIN,
+            cycle_break_hlc: None,
+        })
+        .unwrap();
+    graph
+        .add_asset(Asset {
+            id: "asset-1".into(),
+            name: "Asset".into(),
+            kind: AssetKind::Ssh,
+            group: Some("group-root".into()),
+            connection: ConnectionConfig::Ssh {
+                host: "localhost".into(),
+            },
+            policy: GroupPolicy::default(),
+            deleted_at: None,
+            conflict_hlc: Hlc::ORIGIN,
+            cycle_break_hlc: None,
+        })
+        .unwrap();
+    graph
+        .add_credential(Credential {
+            id: "credential-1".into(),
+            name: "Credential".into(),
+            username: "tester".into(),
+            secret: Secret::new("graph-secret-value".into()),
+            deleted_at: None,
+        })
+        .unwrap();
+
+    store.save_graph_snapshot(&graph).unwrap();
+    store.close().unwrap();
+    assert_only_encrypted_database(&dir, &[b"graph-secret-value"]);
+
+    let store = unlock(&dir, &password, &secret_key);
+    let restored = store.restore_graph().unwrap().unwrap();
+    assert_eq!(restored.groups(), graph.groups());
+    assert_eq!(restored.assets(), graph.assets());
+    assert_eq!(restored.credentials(), graph.credentials());
+    let resolved = restored.resolve(&"asset-1".to_owned()).unwrap();
+    assert_eq!(
+        resolved.credential_ref.value.as_deref(),
+        Some("credential-1")
+    );
+    assert_eq!(
+        resolved.credential_ref.source.as_deref(),
+        Some("group-root")
+    );
+    assert_eq!(resolved.safety_tier.value, Some(SafetyTier::Production));
+    assert_eq!(resolved.safety_tier.source.as_deref(), Some("group-root"));
+    assert_eq!(
+        restored.credentials()["credential-1"].secret.expose(),
+        "graph-secret-value"
+    );
+}
+
+#[test]
 fn close_reopen_unlocks_decrypts_history_and_rebuilds_full_text_index() {
     let dir = TestDir::new("reopen");
     let (mut store, secret_key, password) = create_store(&dir);
@@ -259,6 +332,38 @@ fn wrong_master_password_or_secret_key_is_rejected() {
 
     let store = unlock(&dir, &password, &secret_key);
     assert_hit(&store, "needlecredentials", "note-1", 1);
+}
+
+#[test]
+fn second_session_detects_stale_index_after_external_commit() {
+    let dir = TestDir::new("stale-index");
+    let (mut first, secret_key, password) = create_store(&dir);
+    append_note(&mut first, "note-1", 1, "stale needleOne");
+    let mut second = unlock(&dir, &password, &secret_key);
+    assert_hit(&second, "needleOne", "note-1", 1);
+
+    append_note(&mut first, "note-2", 1, "stale needleTwo");
+    assert!(!second.is_index_complete());
+    assert!(matches!(
+        second.search("needleTwo", 10),
+        Err(StoreError::StaleIndex)
+    ));
+    assert!(matches!(
+        second.append_revision(RevisionInput::note(
+            "blocked",
+            1,
+            1,
+            CipherSuite::XChaCha20Poly1305,
+            b"blocked"
+        )),
+        Err(StoreError::StaleIndex)
+    ));
+
+    second.restart_rebuild().unwrap();
+    let progress = second.rebuild_index(usize::MAX, || false).unwrap();
+    assert!(progress.complete);
+    assert_hit(&second, "needleOne", "note-1", 1);
+    assert_hit(&second, "needleTwo", "note-2", 1);
 }
 
 #[test]
@@ -471,7 +576,7 @@ fn memory_pressure_callback_runs_before_ciphertext_authentication() {
 }
 
 #[test]
-fn failed_resume_does_not_advance_the_committed_cursor() {
+fn failed_resume_rolls_back_fts_and_cursor() {
     let dir = TestDir::new("cursor-failure");
     let (mut store, secret_key, password) = create_store(&dir);
     for index in 0..129 {
@@ -491,6 +596,7 @@ fn failed_resume_does_not_advance_the_committed_cursor() {
             |row| row.get(0),
         )
         .unwrap();
+    let original_frame = frame.clone();
     let last = frame.len() - 1;
     frame[last] ^= 1;
     conn.execute(
@@ -510,8 +616,22 @@ fn failed_resume_does_not_advance_the_committed_cursor() {
         store.resume_rebuild(committed_cursor.clone(), 1, || false),
         Err(StoreError::Crypto(CryptoError::AuthenticationFailed))
     ));
-    assert_eq!(store.rebuild_cursor(), &committed_cursor);
-    assert_eq!(store.indexed_item_count().unwrap(), 128);
+    assert_eq!(store.rebuild_cursor(), &RebuildCursor::default());
+    assert_eq!(store.indexed_item_count().unwrap(), 0);
+    assert!(!store.is_index_complete());
+
+    let conn = Connection::open(dir.db()).unwrap();
+    conn.execute(
+        "UPDATE items SET payload_frame = ?1 WHERE item_id = 'note-128'",
+        [original_frame],
+    )
+    .unwrap();
+    drop(conn);
+    let recovered = store.rebuild_index(usize::MAX, || false).unwrap();
+    assert!(recovered.complete);
+    assert_eq!(recovered.items, 129);
+    assert_eq!(store.indexed_item_count().unwrap(), 129);
+    assert_hit(&store, "needle128", "note-128", 1);
 }
 
 #[test]
@@ -977,6 +1097,79 @@ fn binary_payloads_and_both_cipher_suites_survive_reopen() {
     assert_eq!(xchacha.cipher_suite, CipherSuite::XChaCha20Poly1305);
     assert_eq!(xchacha.schema_version, 10);
     assert_eq!(store.indexed_item_count().unwrap(), 0);
+}
+
+#[test]
+fn read_pressure_and_payload_limit_apply_before_ciphertext_allocation() {
+    assert_eq!(DEFAULT_MAX_PLAINTEXT_BYTES, 64 * 1024 * 1024);
+    let dir = TestDir::new("payload-limit");
+    let (mut store, secret_key, password) = create_store(&dir);
+    append_note(&mut store, "small", 1, "ok");
+    append_note(&mut store, "large", 1, "12345678");
+    store.set_max_plaintext_bytes(4).unwrap();
+    assert!(store.set_max_plaintext_bytes(0).is_err());
+    assert!(matches!(
+        store.read_revision_with_pressure("small", 1, || true),
+        Err(StoreError::MemoryPressure)
+    ));
+    assert_eq!(
+        store
+            .read_revision_with_pressure("small", 1, || false)
+            .unwrap()
+            .plaintext
+            .as_slice(),
+        b"ok"
+    );
+    assert!(matches!(
+        store.read_revision("large", 1),
+        Err(StoreError::PayloadTooLarge {
+            actual: 8,
+            limit: 4
+        })
+    ));
+    assert!(matches!(
+        store.current_revision("large"),
+        Err(StoreError::PayloadTooLarge {
+            actual: 8,
+            limit: 4
+        })
+    ));
+    assert!(matches!(
+        store.append_revision(RevisionInput::note(
+            "blocked",
+            1,
+            1,
+            CipherSuite::XChaCha20Poly1305,
+            b"12345"
+        )),
+        Err(StoreError::PayloadTooLarge {
+            actual: 5,
+            limit: 4
+        })
+    ));
+    store.close().unwrap();
+
+    let mut store = unlock_paused(&dir, &password, &secret_key);
+    store.set_max_plaintext_bytes(4).unwrap();
+    assert!(matches!(
+        store.rebuild_index(usize::MAX, || false),
+        Err(StoreError::PayloadTooLarge {
+            actual: 8,
+            limit: 4
+        })
+    ));
+    assert_eq!(store.indexed_item_count().unwrap(), 0);
+    assert_eq!(store.rebuild_cursor(), &RebuildCursor::default());
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_vault_database_is_created_with_owner_only_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TestDir::new("permissions");
+    let (_store, _secret_key, _password) = create_store(&dir);
+    let mode = fs::metadata(dir.db()).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
 }
 
 #[test]

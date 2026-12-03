@@ -7,6 +7,7 @@
 
 mod frame;
 mod graph;
+mod graph_snapshot;
 mod inheritance;
 mod model;
 mod storage;
@@ -15,11 +16,14 @@ pub use frame::{
     AEAD_TAG_BYTES, EnvelopeFrame, EnvelopeFrameMetadata, FRAME_HEADER_BYTES, FRAME_MAGIC,
     FRAME_VERSION, FrameError,
 };
+pub use graph_snapshot::{
+    GRAPH_SNAPSHOT_ITEM_ID, GRAPH_SNAPSHOT_ITEM_TYPE, GRAPH_SNAPSHOT_SCHEMA_VERSION, SnapshotError,
+};
 pub use storage::{
-    AppendedRevision, DecryptedRevision, INITIAL_VK_VERSION, MAX_REBUILD_BATCH_ITEMS,
-    MAX_REBUILD_BATCH_PLAINTEXT_BYTES, NOTE_ITEM_TYPE, RebuildCursor, RebuildProgress,
-    RevisionInput, SearchHit, StoreError, VAULT_DATABASE_NAME, VaultCredentials, VaultResult,
-    VaultStore,
+    AppendedRevision, DEFAULT_MAX_PLAINTEXT_BYTES, DecryptedRevision, INITIAL_VK_VERSION,
+    MAX_REBUILD_BATCH_ITEMS, MAX_REBUILD_BATCH_PLAINTEXT_BYTES, NOTE_ITEM_TYPE, RebuildCursor,
+    RebuildProgress, RevisionInput, SearchHit, StoreError, VAULT_DATABASE_NAME, VaultCredentials,
+    VaultResult, VaultStore,
 };
 
 pub use graph::{Error, Graph, Move, ParentEdgeUpdate};
