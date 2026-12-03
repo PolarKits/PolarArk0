@@ -1,0 +1,126 @@
+name: Trusted Governance Approval
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+  issue_comment:
+    types: [created]
+
+concurrency:
+  group: governance-guard-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  governance-approval:
+    name: Trusted Governance Approval
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'issue_comment' &&
+       github.event.issue.pull_request &&
+       github.event.comment.author_association == 'OWNER' &&
+       github.event.comment.user.login == 'janssenkm' &&
+       contains(github.event.comment.body, 'APPROVE-HEAD:'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      statuses: write
+
+    steps:
+      # Always checkout trusted main only; never checkout or execute PR code.
+      - name: Checkout trusted main scripts
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Resolve PR target & HEAD SHA
+        id: target
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            if (context.eventName === "pull_request_target") {
+              core.setOutput("pr_number", String(context.payload.pull_request.number));
+              core.setOutput("head_sha", String(context.payload.pull_request.head.sha));
+              core.setOutput("should_run", "true");
+              return;
+            }
+            const prNumber = context.payload.issue.number;
+            const { data: pr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: prNumber,
+            });
+            const shouldRun = pr.state === "open" && pr.base && pr.base.ref === "main";
+            core.setOutput("pr_number", String(prNumber));
+            core.setOutput("head_sha", String(pr.head.sha));
+            core.setOutput("should_run", shouldRun ? "true" : "false");
+
+      - name: Evaluate protected & high-risk PR approval
+        id: evaluate
+        if: steps.target.outputs.should_run == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.target.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.target.outputs.head_sha }}
+        run: |
+          set +e
+          OUTPUT="$(python3 scripts/check-pr-approval.py \
+            --repo "$REPO" \
+            --pr-number "$PR_NUMBER" \
+            --head-sha "$HEAD_SHA" \
+            --fetch-paths-from-api \
+            --repo-root . 2>&1)"
+          RC=$?
+          set -e
+          printf '%s\n' "$OUTPUT"
+          if [ "$RC" -eq 0 ]; then
+            STATE="success"
+          else
+            STATE="failure"
+          fi
+          DESC="$(printf '%s\n' "$OUTPUT" | awk 'NF{line=$0} END{print line}' | sed 's/^::error:://; s/\r//g' | tr '\n' ' ' | cut -c1-140)"
+          if [ -z "$DESC" ]; then
+            if [ "$STATE" = "success" ]; then
+              DESC="Governance approval verified."
+            else
+              DESC="Governance approval check failed."
+            fi
+          fi
+          {
+            echo "state=$STATE"
+            echo "description=$DESC"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish SHA-bound governance commit status
+        if: steps.target.outputs.should_run == 'true'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const sha = "${{ steps.target.outputs.head_sha }}";
+            const state = "${{ steps.evaluate.outputs.state }}";
+            const description = process.env.GOV_DESC || "Governance approval check completed.";
+            const targetUrl = `${process.env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${context.runId}`;
+            await github.rest.repos.createCommitStatus({
+              owner,
+              repo,
+              sha,
+              state,
+              context: "polarark/governance-approval",
+              description,
+              target_url: targetUrl,
+            });
+            if (state !== "success") {
+              core.setFailed(description);
+            }
+        env:
+          GOV_DESC: ${{ steps.evaluate.outputs.description }}

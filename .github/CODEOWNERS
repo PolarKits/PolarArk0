@@ -12,6 +12,11 @@
 /rustfmt.toml                   @janssenkm
 /.rustfmt.toml                  @janssenkm
 /deny.toml                      @janssenkm
+/LICENSE                        @janssenkm
+/LICENSE-MIT                    @janssenkm
+/LICENSE-APACHE                 @janssenkm
+/package.json                   @janssenkm
+/pnpm-workspace.yaml            @janssenkm
 /docs/architecture/             @janssenkm
 /docs/process/                  @janssenkm
 /docs/adr/                      @janssenkm

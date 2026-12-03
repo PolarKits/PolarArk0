@@ -14,6 +14,7 @@ function runOffline({ diffText, mockResponse, maxDiffChars = 120000 }) {
     const diffPath = path.join(tmpDir, "pr.diff");
     const respPath = path.join(tmpDir, "response.txt");
     const outPath = path.join(tmpDir, "comment.md");
+    const redactedDiffPath = path.join(tmpDir, "redacted.diff");
     fs.writeFileSync(diffPath, diffText, "utf8");
     fs.writeFileSync(respPath, mockResponse, "utf8");
     const res = spawnSync(
@@ -28,13 +29,18 @@ function runOffline({ diffText, mockResponse, maxDiffChars = 120000 }) {
         respPath,
         "--out-file",
         outPath,
+        "--dump-redacted-diff",
+        redactedDiffPath,
         "--max-diff-chars",
         String(maxDiffChars),
       ],
       { encoding: "utf8" }
     );
     const rendered = fs.existsSync(outPath) ? fs.readFileSync(outPath, "utf8") : "";
-    return { res, rendered };
+    const redactedDiff = fs.existsSync(redactedDiffPath)
+      ? fs.readFileSync(redactedDiffPath, "utf8")
+      : "";
+    return { res, rendered, redactedDiff };
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -72,6 +78,57 @@ describe("ai-pr-review", () => {
     assert.match(rendered, /`Cargo\.lock`/);
     assert.match(rendered, /`assets\/icon\.png`/);
     assert.match(rendered, /`PASS`/);
+  });
+
+  it("redacts sensitive credentials and personal emails while preserving safe tokens", () => {
+    const fakePem = [
+      "-----BEGIN OPENSSH PRIVATE KEY-----",
+      "b3BlbnNzaC1rZXktdjEAAAAABG5vbmU=",
+      "-----END OPENSSH PRIVATE KEY-----",
+    ].join("\n");
+    const fakeGh = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2";
+    const fakeSk = "sk-proj-" + "AbCdEfGhIjKlMnOpQrStUvWx1234";
+    const fakeJwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+    const diffText = [
+      "diff --git a/config/sample.txt b/config/sample.txt",
+      `+${fakePem}`,
+      `+GH=${fakeGh}`,
+      `+OPENAI=${fakeSk}`,
+      `+URL=postgres://admin:SuperSecretPass123@db.internal:5432/prod`,
+      `+Authorization: Bearer topSecretBearerValue12345`,
+      `+JWT=${fakeJwt}`,
+      `+CUSTOM_API_KEY="myActualVeryLongSecretValue987654"`,
+      `+CONTACT=maintainer.private@company.org`,
+      `+SAFE_NOREPLY=230954673+janssenkm@users.noreply.github.com`,
+      `+SAFE_EXAMPLE=dev@example.com`,
+      `+SAFE_COMMIT_PASSWORD=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`,
+      `+SAFE_REF=\${{secrets.STEPFUN_API_KEY}}`,
+    ].join("\n");
+
+    const { res, rendered, redactedDiff } = runOffline({
+      diffText,
+      mockResponse: JSON.stringify({ verdict: "PASS", summary: "脱敏测试通过", findings: [] }),
+    });
+    assert.equal(res.status, 0);
+    assert.match(redactedDiff, /\[REDACTED:PRIVATE_KEY\]/);
+    assert.match(redactedDiff, /\[REDACTED:GITHUB_TOKEN\]/);
+    assert.match(redactedDiff, /\[REDACTED:API_KEY\]/);
+    assert.match(redactedDiff, /postgres:\/\/admin:\[REDACTED:URI_PASSWORD\]@db\.internal:5432\/prod/);
+    assert.match(redactedDiff, /Authorization: Bearer \[REDACTED:AUTH_HEADER\]/);
+    assert.match(redactedDiff, /\[REDACTED:JWT\]/);
+    assert.match(redactedDiff, /CUSTOM_API_KEY="\[REDACTED:SECRET\]"/);
+    assert.match(redactedDiff, /CONTACT=\[REDACTED:EMAIL\]/);
+
+    assert.doesNotMatch(redactedDiff, /SuperSecretPass123/);
+    assert.doesNotMatch(redactedDiff, /topSecretBearerValue12345/);
+    assert.doesNotMatch(redactedDiff, /myActualVeryLongSecretValue987654/);
+    assert.doesNotMatch(redactedDiff, /maintainer\.private@company\.org/);
+
+    assert.match(redactedDiff, /230954673\+janssenkm@users\.noreply\.github\.com/);
+    assert.match(redactedDiff, /dev@example\.com/);
+    assert.match(redactedDiff, /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/);
+    assert.match(redactedDiff, /\$\{\{secrets\.STEPFUN_API_KEY\}\}/);
+    assert.match(rendered, /本地脱敏 \d+ 处/);
   });
 
   it("truncates oversized diff cleanly and notes truncation in comment", () => {
