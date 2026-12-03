@@ -2,8 +2,8 @@ use crate::{CryptoError, fill_random};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 macro_rules! secret_key_type {
-    ($name:ident, $doc:literal) => {
-        #[doc = $doc]
+    ($name:ident) => {
+        #[doc = stringify!($name)]
         #[derive(Zeroize, ZeroizeOnDrop)]
         pub struct $name([u8; 32]);
 
@@ -51,10 +51,7 @@ macro_rules! secret_key_type {
     };
 }
 
-secret_key_type!(MasterUnlockKey, "The 256-bit Master Unlock Key (MUK).");
-secret_key_type!(VaultRootKey, "The 256-bit Vault Root Key (VRK).");
-secret_key_type!(VaultKey, "A personal 256-bit Vault Key (VK).");
-secret_key_type!(
-    DataEncryptionKey,
-    "A per-item, per-revision 256-bit Data Encryption Key (DEK)."
-);
+secret_key_type!(MasterUnlockKey);
+secret_key_type!(VaultRootKey);
+secret_key_type!(VaultKey);
+secret_key_type!(DataEncryptionKey);

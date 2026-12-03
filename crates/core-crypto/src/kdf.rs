@@ -518,8 +518,9 @@ mod tests {
             Err(CryptoError::AuthenticationFailed)
         ));
 
+        let empty_password = String::new();
         assert!(matches!(
-            derive_muk("", &secret_key, &slot(&salt), &low_budget()),
+            derive_muk(&empty_password, &secret_key, &slot(&salt), &low_budget()),
             Err(CryptoError::EmptyMasterPassword)
         ));
     }
