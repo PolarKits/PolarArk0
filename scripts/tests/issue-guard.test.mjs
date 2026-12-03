@@ -165,4 +165,60 @@ describe("issue-guard", () => {
     assert.equal(sections[0].title, "明确不做（Non-Goals）");
     assert.equal(resolveWorktreeId({ number: 42, kind: "type:task" }), "issue-42");
   });
+
+  it("enforces mutual exclusion between status:ready and status:blocked or open blockers", () => {
+    const blockedByDep = evaluate({
+      number: 10,
+      title: "core-vault: 依赖测试",
+      body: validTaskBody,
+      labels: ["type:task", "status:ready"],
+      authorAssociation: "OWNER",
+      openMilestones: ["M0"],
+      openBlockers: [1, 2],
+    });
+    assert.equal(blockedByDep.action, "blocked");
+    assert.deepEqual(blockedByDep.labelsToAdd, ["status:blocked"]);
+    assert.deepEqual(blockedByDep.labelsToRemove, ["status:ready"]);
+
+    const manualBlocked = evaluate({
+      number: 11,
+      title: "core-vault: 手工阻塞",
+      body: validTaskBody,
+      labels: ["type:task", "status:blocked", "status:ready"],
+      authorAssociation: "OWNER",
+      openMilestones: ["M0"],
+      openBlockers: [],
+    });
+    assert.equal(manualBlocked.action, "blocked");
+    assert.deepEqual(manualBlocked.labelsToRemove, ["status:ready"]);
+  });
+
+  it("rejects closed or non-existent milestones when openMilestones is checked", () => {
+    const res = evaluate({
+      number: 12,
+      title: "core-vault: 里程碑校验",
+      body: validTaskBody,
+      labels: ["type:task", "status:ready"],
+      authorAssociation: "OWNER",
+      openMilestones: ["M1"],
+    });
+    assert.equal(res.action, "invalid-milestone");
+    assert.deepEqual(res.labelsToAdd, ["status:needs-spec"]);
+    assert.deepEqual(res.labelsToRemove, ["status:ready"]);
+  });
+
+  it("allows untrusted external issue to become ready when adopted by maintainer", () => {
+    const res = evaluate({
+      number: 13,
+      title: "core-vault: 外部贡献采纳",
+      body: validTaskBody,
+      labels: ["type:task", "status:needs-spec"],
+      authorAssociation: "NONE",
+      openMilestones: ["M0"],
+      adoptedByMaintainer: true,
+    });
+    assert.equal(res.action, "ready");
+    assert.deepEqual(res.labelsToAdd, ["status:ready"]);
+    assert.deepEqual(res.labelsToRemove, ["status:needs-spec"]);
+  });
 });

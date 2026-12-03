@@ -56,6 +56,13 @@ PROTECTED_PREFIXES = (
 CODE_ROOTS = ("crates/", "drivers/", "plugins/", "baselines/", "apps/", "packages/")
 FORBIDDEN_CODE_EXTS = (".log", ".tmp", ".bak", ".orig", ".py", ".sh")
 
+HIGH_RISK_PREFIXES = (
+    "crates/core-crypto/",
+    "crates/core-vault/",
+    "baselines/",
+    "plugins/",
+)
+
 
 def is_protected(path: str) -> bool:
     return (
@@ -63,6 +70,10 @@ def is_protected(path: str) -> bool:
         or path.startswith(PROTECTED_PREFIXES)
         or any(rx.match(path) for rx in PROTECTED_REGEXES)
     )
+
+
+def is_high_risk(path: str) -> bool:
+    return path.startswith(HIGH_RISK_PREFIXES)
 
 
 def is_allowed_docs_path(path: str) -> bool:
@@ -75,11 +86,16 @@ def _read_nul_paths(stream) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    if argv[1:] != ["--list-protected"]:
-        print(__doc__.strip(), file=sys.stderr)
+    mode = argv[1:]
+    if mode == ["--list-protected"]:
+        predicate = is_protected
+    elif mode == ["--list-high-risk"]:
+        predicate = is_high_risk
+    else:
+        print("Usage: path_policy.py <--list-protected|--list-high-risk>", file=sys.stderr)
         return 2
     for path in _read_nul_paths(sys.stdin.buffer):
-        if is_protected(path):
+        if predicate(path):
             print(path.encode("unicode_escape").decode("ascii", "backslashreplace"))
     return 0
 

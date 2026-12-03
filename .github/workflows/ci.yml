@@ -9,6 +9,8 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
+  issues: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -63,36 +65,19 @@ jobs:
       - name: Rust Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      - name: Enforce Protected Files Approval
+      - name: Enforce Protected & High-Risk Approval
         if: github.event_name == 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          CHANGED_PROTECTED="$(
-            git diff --no-renames -z --diff-filter=ACMRDT --name-only \
-              "${{ github.event.pull_request.base.sha }}" \
-              "${{ github.event.pull_request.head.sha }}" \
-              | python3 scripts/lib/path_policy.py --list-protected
-          )"
-          if [ -n "$CHANGED_PROTECTED" ]; then
-            echo "Protected governance/architecture files modified by PR (HEAD ${{ github.event.pull_request.head.sha }}):"
-            printf '%s\n' "$CHANGED_PROTECTED" | sed 's/^/  - /'
-            HAS_LABEL="$(python3 - <<'PY'
-          import json, os
-          with open(os.environ["GITHUB_EVENT_PATH"], "r", encoding="utf-8") as fh:
-              payload = json.load(fh)
-          labels = {
-              str(lbl.get("name", "")).lower()
-              for lbl in (payload.get("pull_request") or {}).get("labels") or []
-          }
-          print("yes" if "approved:protected" in labels else "no")
-          PY
-          )"
-            if [ "$HAS_LABEL" != "yes" ]; then
-              echo "::error::PR modifies protected files without 'approved:protected' label. Maintainer (@janssenkm) must review HEAD ${{ github.event.pull_request.head.sha }} and add 'approved:protected'." >&2
-              exit 1
-            fi
-            echo "OK: 'approved:protected' label present for HEAD ${{ github.event.pull_request.head.sha }}."
-          fi
+          git diff --no-renames -z --diff-filter=ACMRDT --name-only \
+            "${{ github.event.pull_request.base.sha }}" \
+            "${{ github.event.pull_request.head.sha }}" \
+            | python3 scripts/check-pr-approval.py \
+                --repo "${{ github.repository }}" \
+                --pr-number "${{ github.event.pull_request.number }}" \
+                --head-sha "${{ github.event.pull_request.head.sha }}"
 
       - name: Run PolarArk Verification Gate
         env:

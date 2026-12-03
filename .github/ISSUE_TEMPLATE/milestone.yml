@@ -43,7 +43,7 @@ body:
       options:
         - label: "自动化门禁：bash scripts/verify-gate.sh 与 RustSec Audit 在 main 全绿"
           required: true
-        - label: "真实环境联调：对应里程碑要求的目标环境联调通过（M0/M1 不适用可说明）"
+        - label: "真实环境联调：对应里程碑要求的目标环境联调通过（含 M0 两条桌面纵切与 M1 实机基线）"
           required: false
         - label: "维护者实机体验确认：待 @janssenkm 试用并关闭本 Issue"
           required: false

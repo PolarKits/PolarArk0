@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        > 建议标题格式：`bug(<scope>): <问题现象>`。修复任何 Bug 必须先编写可稳定复现该缺陷的失败测试，再修复至全绿。
+        > 建议标题格式：`<scope>: <问题现象>`（如 `core-vault: 解锁失败时未正确回滚`）。修复任何 Bug 必须先编写可稳定复现该缺陷的失败测试，再修复至全绿。
 
   - type: dropdown
     id: platform
