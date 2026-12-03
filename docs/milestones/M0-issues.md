@@ -26,7 +26,7 @@
 - **明确不做（Non-Goals）**：不涉及系统硬件密钥库（`keyring`）、本地数据库持久化、文件读写或团队密钥分发（`TeamKeyset`）。
 - **验收要点（Verification）**：
   - KDF 参数校验强制上下界：`m >= 19 MiB`、`t >= 2`、`p >= 1`、`m >= 8 * p`，以及防 OOM 上限 `m <= 1 GiB`、`t <= 32`、`p <= 16`，并将 KDF 参数与 Salt 绑定进 VRK AAD；
-  - `unsafe` 仅限 `core-crypto::mem_guard`，模块级 `#[allow(unsafe_code)]` 且逐处附 `// SAFETY:` 注释；`mlock` 仅锁 `< 16 KiB` 根密钥页且失败时安全降级；
+  - `unsafe` 仅限 `core-crypto::mem_guard`，模块级优先使用 `#[expect(unsafe_code, reason = "...")]` 且每个独立 `unsafe {}` 块逐处附 `// SAFETY:` 注释；`mlock` 仅锁 `< 16 KiB` 根密钥页且失败时安全降级；
   - 固化不少于 5 组跨版本不可变加密/验签测试向量；
   - 覆盖篡改密文、AAD 长度前缀防碰撞（`"ab"||"c"` vs `"a"||"bc"`）、篡改 `item_id`/`revision`、KDF 越界、错误 Secret Key、错误主密码等失败用例；
   - `cargo test -p core-crypto --locked` 与 `bash scripts/verify-gate.sh` 全部通过。

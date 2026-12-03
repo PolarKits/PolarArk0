@@ -67,7 +67,7 @@
    - 阶段总结只输出在对话中、PR 描述或 GitHub Issue；仓内只允许在 `docs/adr/ADR-<n>-<short-topic>.md` 记录架构决策。
    - 严禁在根目录或代码目录新建 `REPORT.md`、`SUMMARY.md`、`NOTES.md`、`FIX_LOG.md`、`TODO.md` 等未授权文件。
 2. **受保护文件锁**
-   - `AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`Cargo.toml`、`rust-toolchain.toml`、`docs/architecture/*`、`docs/process/*`、`docs/adr/*`、`docs/benchmarks/*`、`docs/milestones/*`、`scripts/*`、`.githooks/*`、`.claude/*`、`.github/*` 受提交检查保护，普通开发任务严禁擅自修改。仅在关联的 `type:adr` Issue 获维护者同意后，方可使用 `ALLOW_PROTECTED_EDIT=1` 提交；对应 PR 须由维护者加上 `approved:protected` 标签，否则 CI 阻断。
+   - `AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`Cargo.toml`、`rust-toolchain.toml`、`clippy.toml`、`.clippy.toml`、`rustfmt.toml`、`.rustfmt.toml`、`deny.toml`、`.cargo/*`、`docs/architecture/*`、`docs/process/*`、`docs/adr/*`、`docs/benchmarks/*`、`docs/milestones/*`、`scripts/*`、`.githooks/*`、`.claude/*`、`.github/*` 受提交检查保护，普通开发任务严禁擅自修改。仅在关联的 `type:adr` Issue 获维护者同意后，方可使用 `ALLOW_PROTECTED_EDIT=1` 提交；对应 PR 须由维护者加上 `approved:protected` 标签，否则 CI 阻断。
    - 严禁使用 `git commit --no-verify`、篡改 `core.hooksPath` 或削弱根 `Cargo.toml` 的 `todo = "deny"` / `unimplemented = "deny"`。
 3. **`.scratch/` 唯一临时目录骨架**
    - 所有草稿、计划、日志、原始采集输出与临时脚本**只能**按以下结构存放在 `.scratch/`（已 `.gitignore`，永不入库），禁止在 `.scratch/` 根目录散放文件，禁止在 `.scratch/` 内嵌套克隆仓库或存放 `.bundle` 历史备份：

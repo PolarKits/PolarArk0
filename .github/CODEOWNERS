@@ -6,6 +6,12 @@
 /GEMINI.md                      @janssenkm
 /Cargo.toml                     @janssenkm
 /rust-toolchain.toml            @janssenkm
+/.cargo/                        @janssenkm
+/clippy.toml                    @janssenkm
+/.clippy.toml                   @janssenkm
+/rustfmt.toml                   @janssenkm
+/.rustfmt.toml                  @janssenkm
+/deny.toml                      @janssenkm
 /docs/architecture/             @janssenkm
 /docs/process/                  @janssenkm
 /docs/adr/                      @janssenkm

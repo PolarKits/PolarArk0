@@ -31,12 +31,18 @@ PROTECTED_EXACT = {
     "GEMINI.md",
     "Cargo.toml",
     "rust-toolchain.toml",
+    "clippy.toml",
+    ".clippy.toml",
+    "rustfmt.toml",
+    ".rustfmt.toml",
+    "deny.toml",
     "docs/milestones/roadmap.md",
 }
 PROTECTED_REGEXES = [
     re.compile(r"^docs/milestones/M[0-9]+[ab]?-issues\.md$"),
 ]
 PROTECTED_PREFIXES = (
+    ".cargo/",
     "docs/architecture/",
     "docs/process/",
     "docs/adr/",
