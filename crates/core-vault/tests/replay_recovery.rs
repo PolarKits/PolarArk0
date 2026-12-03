@@ -97,12 +97,12 @@ fn credentials<'a>(password: &'a str, secret_key: &'a SecretKey) -> VaultCredent
     }
 }
 
-fn test_password(label: &str) -> String {
+fn test_password() -> String {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    format!("{label}-{}-{nonce}", std::process::id())
+    format!("{}-{nonce}", std::process::id())
 }
 
 fn create_session(dir: &TestDir) -> (VaultSession, SecretKey, String) {
@@ -697,7 +697,7 @@ fn orphan_wrapped_dek_is_rejected() {
 #[test]
 fn session_rejects_non_vault_db_filename_and_canonicalizes_parent_alias() {
     let dir = TestDir::new("path-alias");
-    let password = test_password("path-alias");
+    let password = test_password();
     let wrong_path = dir.path.join("other.db");
     let error = VaultSession::create(
         &wrong_path,
@@ -857,7 +857,7 @@ fn replay_file_size_limit_is_checked_before_sqlite_open() {
 fn stale_replay_initialization_temp_does_not_block_bootstrap() {
     let dir = TestDir::new("stale-replay-temp");
     let secret = SecretKey::from_bytes([0x31; 32]);
-    let password = test_password("stale-replay-temp");
+    let password = test_password();
     let store = VaultStore::create(
         dir.main(),
         b"stale-temp-vault",
@@ -879,7 +879,7 @@ fn stale_replay_initialization_temp_does_not_block_bootstrap() {
 fn oversized_vault_id_is_rejected_before_main_database_creation() {
     let dir = TestDir::new("vault-id-limit");
     let vault_id = vec![0x5a; 1025];
-    let password = test_password("vault-id-limit");
+    let password = test_password();
     let error = VaultSession::create(
         dir.main(),
         &vault_id,
@@ -966,7 +966,7 @@ fn append_many_valid_rows(store: &mut VaultStore) {
 fn legacy_adoption_over_one_mib_is_sharded_into_replay_entries() {
     let dir = TestDir::new("large-adoption");
     let secret = SecretKey::from_bytes([0x51; 32]);
-    let password = test_password("large-adoption");
+    let password = test_password();
     let mut store = VaultStore::create(
         dir.main(),
         b"large-adoption-vault",
