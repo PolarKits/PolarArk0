@@ -59,6 +59,7 @@
    - 提交 PR，正文按 `.github/PULL_REQUEST_TEMPLATE.md` 填写未加反引号的 `Closes #<n>` 与 `bash scripts/verify-gate.sh` 真实输出；
    - 第三方 GitHub Actions 尽量固定完整 40 位 Commit SHA，普通 PR 与外部 Fork PR 均在低权限 runner 上运行且不暴露发布/商店签名凭据（外部贡献规范见 `.github/CONTRIBUTING.md` 与 `.github/SECURITY.md`）；
    - **常规任务 / Bug PR**：等待 GitHub CI（`CI & Commit Guard`、`MSRV 1.100.1`、`RustSec Audit`）全绿 + 跨模型独立只读审查绑定当前 HEAD SHA 输出结构化 `PASS` → 采用 Squash Merge 合入 `main` 并清理临时 worktree 与 `.scratch/issues/<n>/`。
+   - **安全套件与 `Step-5-preview` 只读审查**：仓库已启用 Secret Scanning、Push Protection、Dependabot（3 天冷却期与周分组更新，`.github/dependabot.yml`）、CodeQL（`rust` / `actions`，`.github/workflows/codeql.yml`）与 PR `Dependency Review`；同时可通过仓库 Secret `STEPFUN_API_KEY` 触发 `AI Code Review (Step-5-preview)`（`.github/workflows/ai-review.yml`）：同仓 PR 自动运行，外部 Fork PR 须由 `@janssenkm` 评论 `/ai-review` 且仅检出受信任 `main` 脚本读取只读 Diff，AI 仅输出绑定当前 HEAD SHA 的审查建议，无合入或打标权限。
    - **受保护与高风险路径 PR**（`.github/CODEOWNERS` 与 `scripts/lib/path_policy.py` 标记的受保护治理/CI 文件，以及 `crates/core-crypto/`、`crates/core-vault/`、`baselines/`、`plugins/` 等高风险路径，或新页面/UI 基线变更）：在 CI 与跨模型审查通过后，必须由 `@janssenkm` 在 PR 评论或 Review 中给出绑定当前 40 位 HEAD SHA 的 `APPROVE-HEAD: <40-char-sha>` 指令（修改受保护路径还须同时添加 `approved:protected` 标签并关联 `ADR-<n>`），否则 `scripts/check-pr-approval.py` 阻断；任何新提交使旧 `APPROVE-HEAD` 自动失效。
 
 ---

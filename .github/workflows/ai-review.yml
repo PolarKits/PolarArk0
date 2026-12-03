@@ -1,0 +1,78 @@
+name: AI Code Review (Step-5-preview)
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  issue_comment:
+    types: [created]
+
+concurrency:
+  group: ai-review-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  step5-review:
+    name: AI Code Review (Step-5-preview)
+    if: >-
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'issue_comment' &&
+       github.event.issue.pull_request &&
+       contains(github.event.comment.body, '/ai-review') &&
+       github.event.comment.author_association == 'OWNER' &&
+       github.event.comment.user.login == 'janssenkm')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+
+    steps:
+      # Always checkout trusted main so fork PR diffs cannot alter review scripts or leak secrets.
+      - name: Checkout trusted review script from main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Resolve PR target & HEAD SHA
+        id: target
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            if (context.eventName === "pull_request") {
+              core.setOutput("pr_number", String(context.payload.pull_request.number));
+              core.setOutput("head_sha", String(context.payload.pull_request.head.sha));
+              return;
+            }
+            const prNumber = context.payload.issue.number;
+            const { data: pr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: prNumber,
+            });
+            core.setOutput("pr_number", String(prNumber));
+            core.setOutput("head_sha", String(pr.head.sha));
+
+      - name: Run Step-5-preview read-only PR review
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STEPFUN_API_KEY: ${{ secrets.STEPFUN_API_KEY }}
+          AI_REVIEW_BASE_URL: ${{ vars.AI_REVIEW_BASE_URL || 'https://api.stepfun.ai/step_plan/v1' }}
+          AI_REVIEW_MODEL: ${{ vars.AI_REVIEW_MODEL || 'step-5-preview' }}
+        run: |
+          set -euo pipefail
+          if [ ! -f scripts/ai-pr-review.py ]; then
+            echo "SKIP: scripts/ai-pr-review.py is not yet present on main (bootstrap PR)."
+            exit 0
+          fi
+          python3 scripts/ai-pr-review.py \
+            --repo "${{ github.repository }}" \
+            --pr-number "${{ steps.target.outputs.pr_number }}" \
+            --head-sha "${{ steps.target.outputs.head_sha }}"
