@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -47,6 +47,7 @@ pub const MAX_REBUILD_BATCH_PLAINTEXT_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_MAX_PLAINTEXT_BYTES: usize = 64 * 1024 * 1024;
 
 const STORAGE_FORMAT_VERSION: u16 = 1;
+pub(crate) const MAX_VAULT_ID_BYTES: usize = 1024;
 const KEY_SLOT_ID: &[u8] = b"polarark/local-personal-key-slot/v1";
 const KEY_ENVELOPE_SCHEMA_VERSION: u32 = 0;
 const MAX_KEY_ENVELOPE_BYTES: i64 = 1024;
@@ -223,6 +224,24 @@ pub enum StoreError {
     /// Graph snapshot encoding, decoding or validation failed.
     #[error("graph snapshot error: {0}")]
     GraphSnapshot(#[from] SnapshotError),
+    /// The authenticated replay watermark is ahead of the main database.
+    #[error("vault replay regression: main database is behind replay watermark {replay_sequence}")]
+    ReplayAnchorRegression {
+        /// Authenticated replay sequence that the main database failed to match.
+        replay_sequence: u64,
+    },
+    /// The out-of-vault anchor failed authentication or structural validation.
+    #[error("vault anchor tampered")]
+    AnchorTampered,
+    /// The replay database failed authentication or structural validation.
+    #[error("vault replay database tampered: {0}")]
+    ReplayTampered(&'static str),
+    /// Authenticated replay components disagree without a recoverable crash window.
+    #[error("vault replay state mismatch: {0}")]
+    ReplayStateMismatch(&'static str),
+    /// An anchor exists but its replay database is missing.
+    #[error("vault replay database is missing while an authenticated anchor exists")]
+    ReplayDatabaseMissing,
 }
 
 /// Result type for encrypted vault storage operations.
@@ -573,6 +592,9 @@ impl VaultStore {
         if vault_id.is_empty() {
             return Err(StoreError::InvalidInput("vault_id must not be empty"));
         }
+        if vault_id.len() > MAX_VAULT_ID_BYTES {
+            return Err(StoreError::InvalidInput("vault_id is too long"));
+        }
         validate_kdf_for_budget(kdf_params, budget)?;
         let salt = generate_vault_salt();
         let slot = KeySlot {
@@ -655,6 +677,35 @@ impl VaultStore {
         })
     }
 
+    /// Authenticates against a private snapshot of the main database and its
+    /// journal/WAL sidecars. The original database is not opened read-write
+    /// until this succeeds, so wrong credentials cannot trigger recovery writes
+    /// even when a hot journal appears during the check/open window.
+    pub(crate) fn preauthenticate(
+        path: impl AsRef<Path>,
+        credentials: VaultCredentials<'_>,
+        budget: &KdfBudget,
+    ) -> VaultResult<()> {
+        let path = path.as_ref();
+        let snapshot_dir = create_private_snapshot_dir(path)?;
+        let result = (|| -> VaultResult<()> {
+            let snapshot = snapshot_dir.join(VAULT_DATABASE_NAME);
+            copy_private_file(path, &snapshot)?;
+            for suffix in ["-journal", "-wal", "-shm"] {
+                let mut source = path.as_os_str().to_owned();
+                source.push(suffix);
+                let source = PathBuf::from(source);
+                let mut destination = snapshot.as_os_str().to_owned();
+                destination.push(suffix);
+                copy_private_file(&source, &PathBuf::from(destination))?;
+            }
+            let conn = open_persistent(&snapshot, false)?;
+            authenticate_existing_connection(&conn, credentials, budget)
+        })();
+        let _ = std::fs::remove_dir_all(&snapshot_dir);
+        result
+    }
+
     /// Opens and authenticates an existing vault, then completely rebuilds its
     /// in-memory FTS5 index from encrypted ciphertext.
     pub fn unlock(
@@ -725,6 +776,37 @@ impl VaultStore {
     #[must_use]
     pub fn vault_id(&self) -> &[u8] {
         &self.vault_id
+    }
+
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub(crate) fn vault_key(&self) -> &VaultKey {
+        &self.vault_key
+    }
+
+    pub(crate) fn acquire_exclusive_lock(&self) -> VaultResult<()> {
+        self.conn.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+        self.conn.execute_batch("BEGIN IMMEDIATE; COMMIT;")?;
+        Ok(())
+    }
+
+    pub(crate) fn validate_replay_revision(&self, item_id: &str, revision: u64) -> VaultResult<()> {
+        if item_id.is_empty() {
+            return Err(StoreError::InvalidMetadata(
+                "replay item_id must not be empty",
+            ));
+        }
+        let decoded = self.read_revision(item_id, revision)?;
+        if decoded.item_id != item_id
+            || decoded.revision != revision
+            || decoded.item_type.is_empty()
+            || decoded.vk_version == 0
+        {
+            return Err(StoreError::InvalidMetadata("replay item route is invalid"));
+        }
+        Ok(())
     }
 
     /// Returns the personal Vault Key version used by this session.
@@ -1381,6 +1463,82 @@ fn load_key_slot(conn: &Connection) -> VaultResult<KeySlotRecord> {
         vk_version,
         vk_frame,
     })
+}
+
+fn authenticate_existing_connection(
+    conn: &Connection,
+    credentials: VaultCredentials<'_>,
+    budget: &KdfBudget,
+) -> VaultResult<()> {
+    let version = storage_version(conn)?;
+    if version == 0 {
+        return Err(StoreError::NotInitialized);
+    }
+    if version != i64::from(STORAGE_FORMAT_VERSION) {
+        return Err(StoreError::UnsupportedStorageVersion {
+            expected: STORAGE_FORMAT_VERSION,
+            actual: version,
+        });
+    }
+    let slot = load_key_slot(conn)?;
+    validate_kdf_for_budget(slot.kdf_params, budget)?;
+    let muk = derive_muk(
+        credentials.master_password,
+        credentials.secret_key,
+        &slot.slot(),
+        budget,
+    )?;
+    let vrk =
+        unwrap_vrk(&muk, &slot.vrk_aad(), &slot.vrk_frame.envelope).map_err(map_unlock_error)?;
+    let _vault_key = unwrap_vault_key(&vrk, &slot.vk_aad(), &slot.vk_frame.envelope)
+        .map_err(map_unlock_error)?;
+    Ok(())
+}
+
+fn create_private_snapshot_dir(main: &Path) -> VaultResult<PathBuf> {
+    let parent = main.parent().unwrap_or_else(|| Path::new("."));
+    for _ in 0..32 {
+        let nonce: u128 = rand::random();
+        let path = parent.join(format!(
+            ".vault.snapshot-{}-{nonce:032x}",
+            std::process::id()
+        ));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(StoreError::Io(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate a private vault snapshot directory",
+    )))
+}
+
+fn copy_private_file(source: &Path, destination: &Path) -> VaultResult<()> {
+    let metadata = match std::fs::symlink_metadata(source) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+        return Err(StoreError::InvalidInput(
+            "vault snapshot sources must be regular files",
+        ));
+    }
+    std::fs::copy(source, destination)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(destination, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
 }
 
 fn open_persistent(path: &Path, create: bool) -> VaultResult<Connection> {
