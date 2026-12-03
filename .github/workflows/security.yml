@@ -72,4 +72,7 @@ jobs:
         with:
           fail-on-severity: high
           deny-licenses: GPL-2.0, GPL-3.0, AGPL-3.0, LGPL-2.1, LGPL-3.0, SSPL-1.0
+          # dependency-review-action 的 purl 匹配忽略版本字段（purlsMatch），
+          # 因此下面这条是包名级全版本豁免，而非仅限 6.0.0；详见 docs/adr/ADR-5-r-efi-license-exception.md。
+          allow-dependencies-licenses: pkg:cargo/r-efi@6.0.0
           comment-summary-in-pr: on-failure
