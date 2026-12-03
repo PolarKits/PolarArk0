@@ -4,7 +4,7 @@
 //! `VaultKey`, and `VaultKey` wraps per-item, per-revision
 //! `DataEncryptionKey` values.
 
-use crate::{CryptoError, fill_random};
+use crate::CryptoError;
 use std::fmt;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -161,9 +161,7 @@ impl TryFrom<&[u8]> for DataEncryptionKey {
 }
 
 fn generate_key_bytes() -> [u8; 32] {
-    let mut bytes = [0_u8; 32];
-    fill_random(&mut bytes);
-    bytes
+    rand::random::<[u8; 32]>()
 }
 
 fn key_bytes_from_slice(bytes: &[u8]) -> Result<[u8; 32], CryptoError> {
