@@ -423,7 +423,12 @@ mod crash_tests {
         iterations: 2,
         parallelism: 1,
     };
-    const PASSWORD: &str = "subprocess-crash-password";
+    static PASSWORD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}-subprocess-test",
+            std::env::current_exe().unwrap().display()
+        )
+    });
     static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
     struct TestDir(PathBuf);
@@ -480,7 +485,7 @@ mod crash_tests {
 
     fn credentials(secret: &SecretKey) -> VaultCredentials<'_> {
         VaultCredentials {
-            master_password: PASSWORD,
+            master_password: PASSWORD.as_str(),
             secret_key: secret,
         }
     }

@@ -97,6 +97,14 @@ fn credentials<'a>(password: &'a str, secret_key: &'a SecretKey) -> VaultCredent
     }
 }
 
+fn test_password(label: &str) -> String {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    format!("{label}-{}-{nonce}", std::process::id())
+}
+
 fn create_session(dir: &TestDir) -> (VaultSession, SecretKey, String) {
     let secret_key = SecretKey::generate();
     let password = format!("replay-test-password-{}", std::process::id());
@@ -689,11 +697,12 @@ fn orphan_wrapped_dek_is_rejected() {
 #[test]
 fn session_rejects_non_vault_db_filename_and_canonicalizes_parent_alias() {
     let dir = TestDir::new("path-alias");
+    let password = test_password("path-alias");
     let wrong_path = dir.path.join("other.db");
     let error = VaultSession::create(
         &wrong_path,
         b"path-vault",
-        credentials("path-password", &SecretKey::from_bytes([0x11; 32])),
+        credentials(&password, &SecretKey::from_bytes([0x11; 32])),
         TEST_KDF_PARAMS,
         &budget(),
     )
@@ -707,14 +716,14 @@ fn session_rejects_non_vault_db_filename_and_canonicalizes_parent_alias() {
     let session = VaultSession::create(
         &alias,
         b"path-vault",
-        credentials("path-password", &secret),
+        credentials(&password, &secret),
         TEST_KDF_PARAMS,
         &budget(),
     )
     .unwrap();
     session.close().unwrap();
     let session =
-        VaultSession::open(dir.main(), credentials("path-password", &secret), &budget()).unwrap();
+        VaultSession::open(dir.main(), credentials(&password, &secret), &budget()).unwrap();
     assert_eq!(session.open_state(), VaultOpenState::Verified);
     session.close().unwrap();
 }
@@ -848,10 +857,11 @@ fn replay_file_size_limit_is_checked_before_sqlite_open() {
 fn stale_replay_initialization_temp_does_not_block_bootstrap() {
     let dir = TestDir::new("stale-replay-temp");
     let secret = SecretKey::from_bytes([0x31; 32]);
+    let password = test_password("stale-replay-temp");
     let store = VaultStore::create(
         dir.main(),
         b"stale-temp-vault",
-        credentials("stale-temp-password", &secret),
+        credentials(&password, &secret),
         TEST_KDF_PARAMS,
         &budget(),
     )
@@ -859,7 +869,7 @@ fn stale_replay_initialization_temp_does_not_block_bootstrap() {
     store.close().unwrap();
     fs::write(dir.path.join(".vault.replay.db.tmp-stale"), b"partial").unwrap();
 
-    let session = open_session(&dir, "stale-temp-password", &secret);
+    let session = open_session(&dir, &password, &secret);
     assert_eq!(session.open_state(), VaultOpenState::LocalGenesis);
     session.close().unwrap();
     assert_only_named_vault_files(&dir);
@@ -869,10 +879,11 @@ fn stale_replay_initialization_temp_does_not_block_bootstrap() {
 fn oversized_vault_id_is_rejected_before_main_database_creation() {
     let dir = TestDir::new("vault-id-limit");
     let vault_id = vec![0x5a; 1025];
+    let password = test_password("vault-id-limit");
     let error = VaultSession::create(
         dir.main(),
         &vault_id,
-        credentials("vault-id-password", &SecretKey::from_bytes([0x41; 32])),
+        credentials(&password, &SecretKey::from_bytes([0x41; 32])),
         TEST_KDF_PARAMS,
         &budget(),
     )
@@ -955,11 +966,11 @@ fn append_many_valid_rows(store: &mut VaultStore) {
 fn legacy_adoption_over_one_mib_is_sharded_into_replay_entries() {
     let dir = TestDir::new("large-adoption");
     let secret = SecretKey::from_bytes([0x51; 32]);
-    let password = "large-adoption-password";
+    let password = test_password("large-adoption");
     let mut store = VaultStore::create(
         dir.main(),
         b"large-adoption-vault",
-        credentials(password, &secret),
+        credentials(&password, &secret),
         TEST_KDF_PARAMS,
         &budget(),
     )
@@ -967,7 +978,7 @@ fn legacy_adoption_over_one_mib_is_sharded_into_replay_entries() {
     append_many_valid_rows(&mut store);
     store.close().unwrap();
 
-    let session = open_session(&dir, password, &secret);
+    let session = open_session(&dir, &password, &secret);
     assert_eq!(
         session.open_state(),
         VaultOpenState::PreBootstrapReplayUndetectable
