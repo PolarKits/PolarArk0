@@ -29,12 +29,11 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test tests/*.test.ts",
+    "test": "node --import ./tests/register-ts-loader.mjs --test tests/*.test.ts",
     "check:types": "cargo test --manifest-path ../../Cargo.toml -p plugin-abi -p core-vault typescript_contracts_are_up_to_date --locked"
   },
   "devDependencies": {
     "@types/node": "24.19.4",
-    "tsx": "4.23.15",
     "typescript": "5.9.3"
   }
 }
