@@ -1,12 +1,26 @@
 #!/usr/bin/env python3
-"""Enforce SHA-bound maintainer approval for protected and high-risk PR paths.
+"""Enforce SHA-bound approval for protected and high-risk PR paths.
 
 Reads changed paths from stdin (or --paths-file / --files-json / --fetch-paths-from-api)
 and checks:
-- Protected paths: require `approved:protected` label, maintainer `APPROVE-HEAD: <40-hex-sha>`
-  matching the current PR HEAD SHA, and a valid ADR reference (a non-removed changed
-  `docs/adr/ADR-*.md` or `ADR-<n>` in the PR title/body matching an existing ADR file).
-- High-risk code paths: require maintainer `APPROVE-HEAD: <40-hex-sha>` matching HEAD SHA.
+- Protected paths: require the `approved:protected` label, a maintainer
+  `APPROVE-HEAD: <40-hex-sha>` comment or PR review matching the current PR HEAD SHA,
+  and a valid ADR reference (a non-removed changed `docs/adr/ADR-*.md` or `ADR-<n>` in
+  the PR title/body matching an existing ADR file). An AI cross-review marker can never
+  substitute for the human `APPROVE-HEAD` confirmation on protected paths.
+- High-risk code paths: require either a maintainer `APPROVE-HEAD: <40-hex-sha>` matching
+  HEAD SHA or a complete AI cross-review marker posted by the maintainer, bound to HEAD.
+- High-risk paths that also touch protected paths still require the human `APPROVE-HEAD`
+  confirmation, because the protected-path rule takes precedence.
+
+The AI cross-review marker must be posted by the maintainer in a single issue comment or
+PR review and contain every field below. Fields split across separate comments, stale
+SHAs, missing reviewers, or a non-`none` P0-P1 value are rejected:
+
+    <!-- polarark-ai-cross-review-pass -->
+    AI-CROSS-REVIEW-PASS: <40-hex-sha>
+    Reviewers: GptPlus, GLM
+    P0-P1: none
 """
 
 import argparse
@@ -25,6 +39,14 @@ from path_policy import is_high_risk, is_protected  # noqa: E402
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
 APPROVE_HEAD_RE = re.compile(r"(?i)\bAPPROVE-HEAD\s*:\s*([0-9a-f]{40})\b")
+
+CROSS_REVIEW_MARKER = "<!-- polarark-ai-cross-review-pass -->"
+CROSS_REVIEW_PASS_RE = re.compile(
+    r"(?im)^[ \t]*AI-CROSS-REVIEW-PASS[ \t]*:[ \t]*(.*?)[ \t]*$"
+)
+CROSS_REVIEW_REVIEWERS_RE = re.compile(r"(?im)^[ \t]*Reviewers[ \t]*:[ \t]*(.*?)[ \t]*$")
+CROSS_REVIEW_P0P1_RE = re.compile(r"(?im)^[ \t]*P0-P1[ \t]*:[ \t]*(.*?)[ \t]*$")
+REQUIRED_REVIEWERS = ("gptplus", "glm")
 ADR_FILE_RE = re.compile(r"^docs/adr/ADR-([1-9][0-9]*)(?:-[a-z0-9-]+)?\.md$")
 ADR_BASENAME_RE = re.compile(r"^ADR-([1-9][0-9]*)(?:-[a-z0-9-]+)?\.md$")
 ADR_REF_RE = re.compile(r"\bADR-([1-9][0-9]*)\b")
@@ -143,6 +165,89 @@ def _extract_approved_shas(entries: list[dict], maintainer: str) -> set[str]:
     return approved
 
 
+def _parse_cross_review_body(body: str) -> tuple[str | None, list[str]]:
+    """Parse one comment/review body for a complete AI cross-review marker.
+
+    Returns (sha, errors). The marker is only recognised when the HTML comment marker is
+    present; all fields must live in this single body. A non-empty errors list means the
+    entry looked like a marker but was incomplete or malformed.
+    """
+    if CROSS_REVIEW_MARKER not in body:
+        return None, []
+
+    errors: list[str] = []
+    sha: str | None = None
+
+    pass_values = CROSS_REVIEW_PASS_RE.findall(body)
+    if len(pass_values) != 1:
+        errors.append("'AI-CROSS-REVIEW-PASS: <40-hex-sha>' must appear exactly once")
+    else:
+        candidate = pass_values[0].strip()
+        if SHA_RE.match(candidate):
+            sha = candidate.lower()
+        else:
+            errors.append(f"'AI-CROSS-REVIEW-PASS' is not a 40-hex commit SHA: {candidate!r}")
+
+    reviewer_values = CROSS_REVIEW_REVIEWERS_RE.findall(body)
+    if len(reviewer_values) != 1:
+        errors.append("'Reviewers:' must appear exactly once")
+    else:
+        names = {part.strip().lower() for part in reviewer_values[0].split(",") if part.strip()}
+        missing = [name for name in REQUIRED_REVIEWERS if name not in names]
+        if missing:
+            display = ", ".join("GptPlus" if name == "gptplus" else "GLM" for name in missing)
+            errors.append(f"'Reviewers:' must include both GptPlus and GLM (missing: {display})")
+
+    p0p1_values = CROSS_REVIEW_P0P1_RE.findall(body)
+    if len(p0p1_values) != 1:
+        errors.append("'P0-P1:' must appear exactly once")
+    elif p0p1_values[0].strip().lower() != "none":
+        errors.append(f"'P0-P1:' must be 'none' (got {p0p1_values[0].strip()!r})")
+
+    if errors:
+        return None, errors
+    return sha, []
+
+
+def _extract_cross_reviews(entries: list[dict], maintainer: str) -> list[dict]:
+    """Collect AI cross-review marker candidates posted by the maintainer."""
+    records: list[dict] = []
+    target_login = maintainer.lower()
+    for item in entries:
+        login = str(((item or {}).get("user") or {}).get("login") or "").lower()
+        if login != target_login:
+            continue
+        body = str((item or {}).get("body") or "")
+        sha, errors = _parse_cross_review_body(body)
+        if sha is None and not errors:
+            continue
+        records.append({"sha": sha, "errors": errors})
+    return records
+
+
+def _describe_cross_review_failure(records: list[dict], head_sha: str) -> str:
+    """Summarise why the AI cross-review marker does not satisfy the current HEAD."""
+    if not records:
+        return "no AI-CROSS-REVIEW-PASS marker posted by the maintainer"
+
+    details: list[str] = []
+    for record in records:
+        details.extend(record["errors"])
+
+    head_lower = head_sha.lower()
+    valid_shas = {r["sha"] for r in records if r["sha"]}
+    if valid_shas and head_lower not in valid_shas:
+        stale = ", ".join(sorted(valid_shas))
+        details.append(
+            f"marker SHA does not match current HEAD {head_sha} (found: {stale})"
+        )
+    if not valid_shas and not details:
+        details.append("marker is incomplete")
+
+    # Preserve order while removing duplicates.
+    return "; ".join(dict.fromkeys(details))
+
+
 def evaluate_approval(
     *,
     changed_paths: list[str],
@@ -165,6 +270,13 @@ def evaluate_approval(
         reviews, maintainer
     )
     sha_ok = head_sha.lower() in approved_shas
+    cross_review_records = _extract_cross_reviews(comments, maintainer) + _extract_cross_reviews(
+        reviews, maintainer
+    )
+    cross_review_shas = {
+        record["sha"] for record in cross_review_records if record["sha"] is not None
+    }
+    cross_review_ok = head_sha.lower() in cross_review_shas
     messages: list[str] = []
     errors: list[str] = []
 
@@ -182,7 +294,8 @@ def evaluate_approval(
         if not sha_ok:
             errors.append(
                 f"::error::Missing maintainer (@{maintainer}) comment or review containing "
-                f"'APPROVE-HEAD: {head_sha}' for protected files."
+                f"'APPROVE-HEAD: {head_sha}' for protected files; AI-CROSS-REVIEW-PASS "
+                "cannot replace human APPROVE-HEAD approval."
             )
         pr_text = f"{pr_data.get('title') or ''}\n{pr_data.get('body') or ''}"
         adr_candidates = active_adr_files if active_adr_files is not None else changed_paths
@@ -200,18 +313,27 @@ def evaluate_approval(
 
     if high_risk_paths:
         messages.append(f"High-risk paths touched (HEAD {head_sha}): {', '.join(high_risk_paths)}")
-        if not sha_ok and not protected_paths:
+        if not sha_ok and not protected_paths and not cross_review_ok:
+            detail = _describe_cross_review_failure(cross_review_records, head_sha)
             errors.append(
                 f"::error::PR modifies high-risk paths without maintainer (@{maintainer}) "
-                f"'APPROVE-HEAD: {head_sha}' confirmation."
+                f"'APPROVE-HEAD: {head_sha}' confirmation or a complete maintainer-posted "
+                f"AI-CROSS-REVIEW-PASS marker for HEAD {head_sha} ({detail})."
             )
 
     if errors:
         return False, messages + errors
 
-    messages.append(
-        f"OK: SHA-bound approval verified by @{maintainer} for HEAD {head_sha}."
-    )
+    if protected_paths or sha_ok:
+        messages.append(
+            f"OK: SHA-bound approval verified by maintainer APPROVE-HEAD (@{maintainer}) "
+            f"for HEAD {head_sha}."
+        )
+    else:
+        messages.append(
+            f"OK: SHA-bound AI cross-review PASS verified from a maintainer-posted marker "
+            f"(@{maintainer}) for high-risk HEAD {head_sha}."
+        )
     return True, messages
 
 
