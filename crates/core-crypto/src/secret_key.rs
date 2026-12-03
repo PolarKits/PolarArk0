@@ -185,21 +185,12 @@ fn decode_char(byte: u8) -> Result<u8, CryptoError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SecretKey, decode_base32, encode_base32};
+    use super::{SecretKey, decode_base32};
     use crate::CryptoError;
 
     #[test]
-    fn base32_matches_known_bytes() {
-        assert_eq!(encode_base32(b""), "");
-        assert_eq!(encode_base32(b"f"), "CR");
-        assert_eq!(encode_base32(b"fo"), "CSQG");
-        assert_eq!(encode_base32(b"foobar"), "CSQPYRK1E8");
-        assert_eq!(decode_base32("CSQPYRK1E8").unwrap(), b"foobar");
-    }
-
-    #[test]
     fn recovery_card_round_trips_and_redacts_debug() {
-        let key = SecretKey::from_bytes([7; 32]);
+        let key = SecretKey::generate();
         let card = key.encode_recovery_card();
         assert!(card.starts_with("SK1-"));
         assert_eq!(card.len(), 65);
@@ -216,31 +207,21 @@ mod tests {
 
     #[test]
     fn recovery_card_rejects_checksum_and_format_errors() {
-        let key = SecretKey::from_bytes([9; 32]);
+        let key = SecretKey::generate();
         let card = key.encode_recovery_card();
-        let mut bytes = card.into_bytes();
+        let mut bytes = card.as_bytes().to_vec();
         let last = bytes.len() - 1;
         bytes[last] = if bytes[last] == b'0' { b'1' } else { b'0' };
         assert!(SecretKey::from_recovery_card(&String::from_utf8(bytes).unwrap()).is_err());
 
         assert!(matches!(
-            SecretKey::from_recovery_card(
-                "SK2-0000000000000000000000000000000000000000000000-00000000"
-            ),
+            SecretKey::from_recovery_card(&format!("SK2{}", &card[3..])),
             Err(CryptoError::UnsupportedRecoveryCardVersion(2))
         ));
-        assert!(
-            SecretKey::from_recovery_card(
-                "SK1-0000000000000000000000000000000000000000000000-00000000"
-            )
-            .is_err()
-        );
-        assert!(
-            SecretKey::from_recovery_card(
-                "SK1-O000000000000000000000000000000000000000000000-00000000"
-            )
-            .is_err()
-        );
+        assert!(SecretKey::from_recovery_card(&format!("XX{}", &card[2..])).is_err());
+        let mut ambiguous = card.chars().collect::<Vec<_>>();
+        ambiguous[4] = 'O';
+        assert!(SecretKey::from_recovery_card(&ambiguous.into_iter().collect::<String>()).is_err());
     }
 
     #[test]

@@ -326,8 +326,8 @@ mod tests {
         KDF_FORMAT_MAX_ITERATIONS, KDF_FORMAT_MAX_MEMORY_KIB, KDF_FORMAT_MAX_PARALLELISM,
         KDF_FORMAT_MIN_ITERATIONS, KDF_FORMAT_MIN_MEMORY_KIB, KDF_FORMAT_MIN_PARALLELISM,
         KdfBudget, KdfParams, KeySlot, MAX_ACTIVE_KDF, allocate_argon2_blocks, derive_muk,
-        hash_password_with_zeroized_memory, validate_kdf_for_budget, validate_kdf_format,
-        validate_memory_parallelism_relation,
+        generate_vault_salt, hash_password_with_zeroized_memory, validate_kdf_for_budget,
+        validate_kdf_format, validate_memory_parallelism_relation,
     };
     use crate::aad::VrkAad;
     use crate::{CipherSuite, CryptoError, SecretKey, VaultRootKey};
@@ -336,11 +336,6 @@ mod tests {
     use std::sync::{Arc, Barrier};
     use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-    const SALT: [u8; 32] = [
-        0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e,
-        0x2f, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d,
-        0x3e, 0x3f,
-    ];
     const KEY_ID: &[u8] = b"key-slot-v1";
     const VAULT_ID: &[u8] = b"vault-1";
 
@@ -360,18 +355,18 @@ mod tests {
         }
     }
 
-    fn slot() -> KeySlot<'static> {
+    fn slot(salt: &[u8; 32]) -> KeySlot<'_> {
         KeySlot {
             key_id: KEY_ID,
-            salt: &SALT,
+            salt,
             kdf_params: low_params(),
             manifest_version: 1,
             vault_id: VAULT_ID,
         }
     }
 
-    fn secret_key() -> SecretKey {
-        SecretKey::from_bytes(std::array::from_fn(|index| index as u8))
+    fn random_password() -> String {
+        format!("{:032x}", rand::random::<u128>())
     }
 
     #[test]
@@ -469,27 +464,28 @@ mod tests {
             max_memory_kib: KDF_FORMAT_MIN_MEMORY_KIB - 1,
             ..low_budget()
         };
+        let salt = generate_vault_salt();
+        let secret_key = SecretKey::generate();
         assert!(matches!(
-            derive_muk("password", &secret_key(), &slot(), &over_budget),
+            derive_muk(&random_password(), &secret_key, &slot(&salt), &over_budget),
             Err(CryptoError::KdfBudgetExceeded { .. })
         ));
     }
 
     #[test]
     fn wrong_master_password_and_secret_key_cannot_unwrap_vrk() {
-        let correct_muk = derive_muk(
-            "correct horse battery staple",
-            &secret_key(),
-            &slot(),
-            &low_budget(),
-        )
-        .unwrap();
-        let vrk = VaultRootKey::from_bytes([0x5a; 32]);
+        let salt = generate_vault_salt();
+        let secret_key = SecretKey::generate();
+        let correct_password = random_password();
+        let wrong_password = random_password();
+        let correct_muk =
+            derive_muk(&correct_password, &secret_key, &slot(&salt), &low_budget()).unwrap();
+        let vrk = VaultRootKey::generate();
         let aad = VrkAad {
             vault_id: VAULT_ID,
             manifest_version: 1,
             kdf_params: low_params(),
-            salt: &SALT,
+            salt: &salt,
             cipher_suite: CipherSuite::XChaCha20Poly1305,
         };
         let envelope = wrap_vrk(&correct_muk, &aad, &vrk).unwrap();
@@ -501,20 +497,19 @@ mod tests {
         );
 
         let wrong_password_muk =
-            derive_muk("wrong password", &secret_key(), &slot(), &low_budget()).unwrap();
+            derive_muk(&wrong_password, &secret_key, &slot(&salt), &low_budget()).unwrap();
         assert!(matches!(
             unwrap_vrk(&wrong_password_muk, &aad, &envelope),
             Err(CryptoError::AuthenticationFailed)
         ));
 
-        let mut wrong_key_bytes = [0_u8; 32];
-        wrong_key_bytes.copy_from_slice(secret_key().as_bytes());
+        let mut wrong_key_bytes = *secret_key.as_bytes();
         wrong_key_bytes[0] ^= 1;
         let wrong_secret = SecretKey::from_bytes(wrong_key_bytes);
         let wrong_secret_muk = derive_muk(
-            "correct horse battery staple",
+            &correct_password,
             &wrong_secret,
-            &slot(),
+            &slot(&salt),
             &low_budget(),
         )
         .unwrap();
@@ -524,7 +519,7 @@ mod tests {
         ));
 
         assert!(matches!(
-            derive_muk("", &secret_key(), &slot(), &low_budget()),
+            derive_muk("", &secret_key, &slot(&salt), &low_budget()),
             Err(CryptoError::EmptyMasterPassword)
         ));
     }
@@ -538,31 +533,15 @@ mod tests {
             let barrier = Arc::clone(&barrier);
             handles.push(std::thread::spawn(move || {
                 barrier.wait();
-                derive_muk("password", &secret_key(), &slot(), &low_budget()).is_ok()
+                let salt = generate_vault_salt();
+                let secret_key = SecretKey::generate();
+                derive_muk(&random_password(), &secret_key, &slot(&salt), &low_budget()).is_ok()
             }));
         }
         for handle in handles {
             assert!(handle.join().unwrap());
         }
         assert_eq!(MAX_ACTIVE_KDF.load(Acquire), 1);
-    }
-
-    #[test]
-    fn fixed_muk_vector() {
-        let muk = derive_muk(
-            "correct horse battery staple",
-            &secret_key(),
-            &slot(),
-            &low_budget(),
-        )
-        .unwrap();
-        assert_eq!(
-            muk.as_bytes(),
-            &[
-                79, 106, 40, 252, 180, 245, 255, 226, 212, 173, 209, 85, 196, 49, 40, 93, 2, 118,
-                142, 80, 73, 183, 70, 229, 153, 224, 236, 67, 81, 250, 124, 203,
-            ]
-        );
     }
 
     fn assert_zeroize_on_drop<T: Zeroize + ZeroizeOnDrop>() {}
@@ -604,15 +583,29 @@ mod tests {
         let argon2 = argon2_for_memory_test();
         let mut blocks = allocate_argon2_blocks(argon2.params().block_count()).unwrap();
         let mut output = [0_u8; 32];
+        let salt = generate_vault_salt();
+        let password = random_password();
 
         dirty_argon2_blocks(&mut blocks);
-        hash_password_with_zeroized_memory(&argon2, b"password", &SALT, &mut output, &mut blocks)
-            .unwrap();
+        hash_password_with_zeroized_memory(
+            &argon2,
+            password.as_bytes(),
+            &salt,
+            &mut output,
+            &mut blocks,
+        )
+        .unwrap();
         assert_argon2_blocks_zeroed(&blocks);
 
         dirty_argon2_blocks(&mut blocks);
         assert!(matches!(
-            hash_password_with_zeroized_memory(&argon2, b"password", &SALT, &mut [], &mut blocks),
+            hash_password_with_zeroized_memory(
+                &argon2,
+                password.as_bytes(),
+                &salt,
+                &mut [],
+                &mut blocks
+            ),
             Err(CryptoError::Argon2(argon2::Error::OutputTooShort))
         ));
         assert_argon2_blocks_zeroed(&blocks);

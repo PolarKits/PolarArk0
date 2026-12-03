@@ -10,7 +10,7 @@ authors.workspace = true
 aes-gcm = { workspace = true, features = ["zeroize"] }
 argon2 = { workspace = true, features = ["zeroize"] }
 chacha20poly1305 = { workspace = true, features = ["zeroize"] }
-ed25519-dalek = { workspace = true }
+ed25519-dalek = { workspace = true, features = ["rand_core"] }
 hkdf = { workspace = true }
 rand = { workspace = true }
 sha2 = { workspace = true }

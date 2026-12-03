@@ -4,35 +4,47 @@
 )]
 
 use core_crypto::{
-    CipherSuite, Envelope, ItemContext, KdfBudget, KdfParams, KeySlot, SecretKey, derive_muk,
-    derive_secret_key_component, open, verify_ed25519,
+    CipherSuite, Envelope, ItemContext, KdfBudget, KdfParams, KeySlot, SecretKey, X25519PublicKey,
+    X25519SecretKey, derive_muk, derive_secret_key_component, open, verify_ed25519,
 };
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
 
-const SALT: [u8; 32] = [
-    0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
-    0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f,
-];
-const KEY_ID: &[u8] = b"key-slot-v1";
-const VAULT_ID: &[u8] = b"vault-1";
-
-fn secret_key() -> SecretKey {
-    SecretKey::from_bytes(std::array::from_fn(|index| index as u8))
+fn load_fixtures() -> HashMap<String, String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/crypto-vectors-v1.txt");
+    let contents =
+        fs::read_to_string(path).unwrap_or_else(|_| panic!("read immutable crypto fixtures"));
+    contents
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| {
+            let (key, value) = line
+                .split_once('=')
+                .unwrap_or_else(|| panic!("fixture line must contain '='"));
+            (key.trim().to_string(), value.trim().to_string())
+        })
+        .collect()
 }
 
-fn low_params() -> KdfParams {
-    KdfParams {
-        memory_kib: 19 * 1024,
-        iterations: 2,
-        parallelism: 1,
-    }
+fn fixture_value<'a>(fixtures: &'a HashMap<String, String>, key: &str) -> &'a str {
+    fixtures
+        .get(key)
+        .map(String::as_str)
+        .unwrap_or_else(|| panic!("missing fixture key: {key}"))
 }
 
-fn low_budget() -> KdfBudget {
-    KdfBudget {
-        max_memory_kib: 19 * 1024,
-        max_iterations: 2,
-        max_parallelism: 1,
-    }
+fn fixture_u32(fixtures: &HashMap<String, String>, key: &str) -> u32 {
+    fixture_value(fixtures, key)
+        .parse()
+        .unwrap_or_else(|_| panic!("fixture key {key} must be a u32"))
+}
+
+fn fixture_u64(fixtures: &HashMap<String, String>, key: &str) -> u64 {
+    fixture_value(fixtures, key)
+        .parse()
+        .unwrap_or_else(|_| panic!("fixture key {key} must be a u64"))
 }
 
 fn decode_hex(encoded: &str) -> Vec<u8> {
@@ -49,126 +61,165 @@ fn decode_hex(encoded: &str) -> Vec<u8> {
         .collect()
 }
 
+fn fixture_hex(fixtures: &HashMap<String, String>, key: &str) -> Vec<u8> {
+    decode_hex(fixture_value(fixtures, key))
+}
+
+fn fixture_array<const N: usize>(fixtures: &HashMap<String, String>, key: &str) -> [u8; N] {
+    fixture_hex(fixtures, key)
+        .try_into()
+        .unwrap_or_else(|_| panic!("fixture key {key} must contain exactly {N} bytes"))
+}
+
+fn fixture_secret_key(fixtures: &HashMap<String, String>) -> SecretKey {
+    SecretKey::from_bytes(fixture_array(fixtures, "secret_key_hex"))
+}
+
 #[test]
 fn vector_1_secret_key_recovery_card_v1() {
-    let expected = "SK1-000G40R40M30E209185GR38E1W8124GK2GAHC5RR34D1P70X3RFG-AF78M2WD";
-    assert_eq!(secret_key().encode_recovery_card(), expected);
+    let fixtures = load_fixtures();
+    let expected = fixture_value(&fixtures, "recovery_card");
+    let secret_key = fixture_secret_key(&fixtures);
+    assert_eq!(secret_key.encode_recovery_card(), expected);
     assert_eq!(
         SecretKey::from_recovery_card(expected).unwrap().as_bytes(),
-        secret_key().as_bytes()
+        secret_key.as_bytes()
     );
 }
 
 #[test]
 fn vector_2_secret_key_hkdf_component_v1() {
-    let component = derive_secret_key_component(&secret_key(), &SALT, KEY_ID).unwrap();
-    assert_eq!(
-        component.as_slice(),
-        decode_hex("b9d0a4e54233265b20c99f0b97bb0e09fad9326608b4480985564a88ea57ad52")
-    );
+    let fixtures = load_fixtures();
+    let component = derive_secret_key_component(
+        &fixture_secret_key(&fixtures),
+        &fixture_array(&fixtures, "salt_hex"),
+        fixture_value(&fixtures, "key_id").as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(component.as_slice(), fixture_hex(&fixtures, "k_sk_hex"));
 }
 
 #[test]
 fn vector_3_item_dek_aad_v1() {
+    let fixtures = load_fixtures();
+    let cipher_suite =
+        CipherSuite::from_id(u8::try_from(fixture_u32(&fixtures, "item_cipher_suite_id")).unwrap())
+            .unwrap();
     let item = ItemContext {
-        vault_id: VAULT_ID,
-        item_id: b"item-1",
-        item_type: b"connection",
-        schema_version: 4,
-        revision: 9,
-        cipher_suite: CipherSuite::XChaCha20Poly1305,
-        vk_version: 3,
+        vault_id: fixture_value(&fixtures, "vault_id").as_bytes(),
+        item_id: fixture_value(&fixtures, "item_id").as_bytes(),
+        item_type: fixture_value(&fixtures, "item_type").as_bytes(),
+        schema_version: fixture_u32(&fixtures, "schema_version"),
+        revision: fixture_u64(&fixtures, "revision"),
+        cipher_suite,
+        vk_version: fixture_u64(&fixtures, "item_vk_version"),
         chunk: None,
     };
     assert_eq!(
         item.encode_dek_aad().unwrap(),
-        decode_hex(concat!(
-            "706f6c617261726b2f64656b2d656e76656c6f70652f7631",
-            "000000077661756c742d31",
-            "000000066974656d2d31",
-            "0000000a636f6e6e656374696f6e",
-            "0000000400000004",
-            "000000080000000000000009",
-            "0000000101",
-            "000000080000000000000003",
-        ))
+        fixture_hex(&fixtures, "item_aad_hex")
     );
 }
 
 #[test]
 fn vector_4_xchacha20_poly1305_envelope_v1() {
+    let fixtures = load_fixtures();
     let envelope = Envelope {
         cipher_suite: CipherSuite::XChaCha20Poly1305,
-        nonce: [0x24; 24],
-        ciphertext: vec![
-            198, 44, 184, 22, 29, 9, 58, 195, 208, 92, 86, 85, 96, 168, 125, 171, 75, 157, 225,
-            219, 24, 142, 217, 225, 89, 2, 171, 99, 209, 24, 24, 77, 0, 88, 2, 76, 70,
-        ],
+        nonce: fixture_array(&fixtures, "xchacha_nonce_hex"),
+        ciphertext: fixture_hex(&fixtures, "xchacha_ciphertext_hex"),
     };
     assert_eq!(
-        open(&[0x42; 32], b"polarark/test-vector/v1", &envelope)
-            .unwrap()
-            .as_slice(),
-        b"cross-version payload"
+        open(
+            &fixture_array(&fixtures, "xchacha_key_hex"),
+            fixture_value(&fixtures, "envelope_aad").as_bytes(),
+            &envelope,
+        )
+        .unwrap()
+        .as_slice(),
+        fixture_value(&fixtures, "xchacha_plaintext").as_bytes()
     );
 }
 
 #[test]
 fn vector_5_aes256_gcm_expanded_nonce_envelope_v1() {
+    let fixtures = load_fixtures();
     let envelope = Envelope {
         cipher_suite: CipherSuite::Aes256Gcm,
-        nonce: [0x24; 24],
-        ciphertext: vec![
-            186, 35, 133, 163, 234, 55, 183, 111, 83, 133, 125, 179, 71, 1, 146, 174, 35, 247, 19,
-            31, 20, 149, 202, 86, 96, 226, 38, 129, 163, 146, 76, 124, 165, 115, 111, 158, 81,
-        ],
+        nonce: fixture_array(&fixtures, "aes_nonce_hex"),
+        ciphertext: fixture_hex(&fixtures, "aes_ciphertext_hex"),
     };
     assert_eq!(
-        open(&[0x42; 32], b"polarark/test-vector/v1", &envelope)
-            .unwrap()
-            .as_slice(),
-        b"cross-version payload"
+        open(
+            &fixture_array(&fixtures, "aes_key_hex"),
+            fixture_value(&fixtures, "envelope_aad").as_bytes(),
+            &envelope,
+        )
+        .unwrap()
+        .as_slice(),
+        fixture_value(&fixtures, "aes_plaintext").as_bytes()
     );
 }
 
 #[test]
 fn vector_6_two_skd_muk_v1() {
+    let fixtures = load_fixtures();
+    let params = KdfParams {
+        memory_kib: fixture_u32(&fixtures, "kdf_memory_kib"),
+        iterations: fixture_u32(&fixtures, "kdf_iterations"),
+        parallelism: fixture_u32(&fixtures, "kdf_parallelism"),
+    };
+    let budget = KdfBudget {
+        max_memory_kib: params.memory_kib,
+        max_iterations: params.iterations,
+        max_parallelism: params.parallelism,
+    };
     let slot = KeySlot {
-        key_id: KEY_ID,
-        salt: &SALT,
-        kdf_params: low_params(),
-        manifest_version: 1,
-        vault_id: VAULT_ID,
+        key_id: fixture_value(&fixtures, "key_id").as_bytes(),
+        salt: &fixture_array(&fixtures, "salt_hex"),
+        kdf_params: params,
+        manifest_version: fixture_u32(&fixtures, "manifest_version"),
+        vault_id: fixture_value(&fixtures, "vault_id").as_bytes(),
     };
     let muk = derive_muk(
-        "correct horse battery staple",
-        &secret_key(),
+        fixture_value(&fixtures, "master_password"),
+        &fixture_secret_key(&fixtures),
         &slot,
-        &low_budget(),
+        &budget,
     )
     .unwrap();
-    assert_eq!(
-        muk.as_bytes(),
-        &[
-            79, 106, 40, 252, 180, 245, 255, 226, 212, 173, 209, 85, 196, 49, 40, 93, 2, 118, 142,
-            80, 73, 183, 70, 229, 153, 224, 236, 67, 81, 250, 124, 203,
-        ]
-    );
+    assert_eq!(muk.as_bytes(), &fixture_array::<32>(&fixtures, "muk_hex"));
 }
 
 #[test]
 fn vector_7_ed25519_rfc8032_v1() {
-    let public_key = [
-        0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07,
-        0x3a, 0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07,
-        0x51, 0x1a,
-    ];
-    let signature = [
-        0xe5, 0x56, 0x43, 0x00, 0xc3, 0x60, 0xac, 0x72, 0x90, 0x86, 0xe2, 0xcc, 0x80, 0x6e, 0x82,
-        0x8a, 0x84, 0x87, 0x7f, 0x1e, 0xb8, 0xe5, 0xd9, 0x74, 0xd8, 0x73, 0xe0, 0x65, 0x22, 0x49,
-        0x01, 0x55, 0x5f, 0xb8, 0x82, 0x15, 0x90, 0xa3, 0x3b, 0xac, 0xc6, 0x1e, 0x39, 0x70, 0x1c,
-        0xf9, 0xb4, 0x6b, 0xd2, 0x5b, 0xf5, 0xf0, 0x59, 0x5b, 0xbe, 0x24, 0x65, 0x51, 0x41, 0x43,
-        0x8e, 0x7a, 0x10, 0x0b,
-    ];
-    verify_ed25519(&public_key, b"", &signature).unwrap();
+    let fixtures = load_fixtures();
+    verify_ed25519(
+        &fixture_array(&fixtures, "ed25519_public_key_hex"),
+        b"",
+        &fixture_array(&fixtures, "ed25519_signature_hex"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn vector_8_x25519_rfc7748_v1() {
+    let fixtures = load_fixtures();
+    let alice = X25519SecretKey::from_bytes(fixture_array(&fixtures, "x25519_alice_secret_hex"));
+    let bob = X25519SecretKey::from_bytes(fixture_array(&fixtures, "x25519_bob_secret_hex"));
+    let alice_public =
+        X25519PublicKey::from_bytes(fixture_array(&fixtures, "x25519_alice_public_hex"));
+    let bob_public = X25519PublicKey::from_bytes(fixture_array(&fixtures, "x25519_bob_public_hex"));
+    let shared = fixture_array(&fixtures, "x25519_shared_hex");
+
+    assert_eq!(alice.public_key().as_bytes(), alice_public.as_bytes());
+    assert_eq!(bob.public_key().as_bytes(), bob_public.as_bytes());
+    assert_eq!(
+        alice.diffie_hellman(&bob_public).unwrap().as_bytes(),
+        &shared
+    );
+    assert_eq!(
+        bob.diffie_hellman(&alice_public).unwrap().as_bytes(),
+        &shared
+    );
 }
