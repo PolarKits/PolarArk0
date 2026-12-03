@@ -98,6 +98,9 @@ describe("ai-pr-review", () => {
       `+Authorization: Bearer topSecretBearerValue12345`,
       `+JWT=${fakeJwt}`,
       `+CUSTOM_API_KEY="myActualVeryLongSecretValue987654"`,
+      `+"password": "MyActualLongSecretValue987654",`,
+      `+'api_key': 'MyActualLongSecretValue112233'`,
+      `+{"client_secret": "MyActualLongSecretValue445566"}`,
       `+CONTACT=maintainer.private@company.org`,
       `+SAFE_NOREPLY=230954673+janssenkm@users.noreply.github.com`,
       `+SAFE_EXAMPLE=dev@example.com`,
@@ -117,11 +120,17 @@ describe("ai-pr-review", () => {
     assert.match(redactedDiff, /Authorization: Bearer \[REDACTED:AUTH_HEADER\]/);
     assert.match(redactedDiff, /\[REDACTED:JWT\]/);
     assert.match(redactedDiff, /CUSTOM_API_KEY="\[REDACTED:SECRET\]"/);
+    assert.match(redactedDiff, /"password": "\[REDACTED:SECRET\]",/);
+    assert.match(redactedDiff, /'api_key': '\[REDACTED:SECRET\]'/);
+    assert.match(redactedDiff, /\{"client_secret": "\[REDACTED:SECRET\]"\}/);
     assert.match(redactedDiff, /CONTACT=\[REDACTED:EMAIL\]/);
 
     assert.doesNotMatch(redactedDiff, /SuperSecretPass123/);
     assert.doesNotMatch(redactedDiff, /topSecretBearerValue12345/);
     assert.doesNotMatch(redactedDiff, /myActualVeryLongSecretValue987654/);
+    assert.doesNotMatch(redactedDiff, /MyActualLongSecretValue987654/);
+    assert.doesNotMatch(redactedDiff, /MyActualLongSecretValue112233/);
+    assert.doesNotMatch(redactedDiff, /MyActualLongSecretValue445566/);
     assert.doesNotMatch(redactedDiff, /maintainer\.private@company\.org/);
 
     assert.match(redactedDiff, /230954673\+janssenkm@users\.noreply\.github\.com/);

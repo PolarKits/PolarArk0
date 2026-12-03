@@ -12,7 +12,7 @@
 
 ## 决策（Decision）
 - **新增受信任只读审批工作流（`.github/workflows/governance-guard.yml`）**：
-  - 使用 `pull_request_target`（含 `edited`、`labeled`、`unlabeled`、`synchronize`）与维护者 `APPROVE-HEAD:` 评论触发的 `issue_comment`，仅检出默认分支 `main` 的脚本且绝不检出或执行 PR 代码；
+  - 使用 `pull_request_target`（含 `edited`、`labeled`、`unlabeled`、`synchronize`）与维护者 `APPROVE-HEAD:` 评论触发的 `issue_comment`（允许 `@janssenkm` 在组织仓库 `PolarKits/PolarArk` 的 `OWNER` 或 `MEMBER` 关联身份，且将 `governance-guard.yml` 与 `ai-review.yml` 的 `concurrency` 下沉至 job 级，防止无关评论误取消进行中的任务），仅检出默认分支 `main` 的脚本且绝不检出或执行 PR 代码；
   - 通过 GitHub REST API 拉取 PR 变更文件（含 `previous_filename` 重命名路径，并在 API 返回文件数小于 `changed_files` 时 fail-closed 阻断），校验 `docs/adr/ADR-<n>*.md` 真实存在且未被删除，并向当前 `HEAD_SHA` 写入 `polarark/governance-approval` Commit Status；
   - 合入 `main` 后将其与稳定运行的 `Dependency Review` 纳入 `protect-main` 必需检查。
 - **补齐受保护路径与 Dependabot 修复**：
@@ -31,6 +31,7 @@
 - `AGENTS.md`
 - `.github/CODEOWNERS`
 - `.github/dependabot.yml`
+- `.github/workflows/ai-review.yml`
 - `.github/workflows/ci.yml`
 - `.github/workflows/governance-guard.yml`
 - `.github/workflows/security.yml`

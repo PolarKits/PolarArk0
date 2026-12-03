@@ -49,7 +49,7 @@ URI_PASSWORD_RE = re.compile(
     r"([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)(?!\[REDACTED:)([^/\s@]+)(@)"
 )
 GENERIC_SECRET_RE = re.compile(
-    r"(?i)(\b[A-Z0-9_]*?(?:API_KEY|SECRET_KEY|ACCESS_TOKEN|AUTH_TOKEN|CLIENT_SECRET|PASSWORD|PASSWD)\s*[:=]\s*[\"']?)([^\"'\s\r\n,;]{16,})([\"']?)"
+    r"(?i)(\b[A-Z0-9_]*?(?:API_KEY|SECRET_KEY|ACCESS_TOKEN|AUTH_TOKEN|CLIENT_SECRET|PASSWORD|PASSWD)[\"']?\s*[:=]\s*[\"']?)([^\"'\s\r\n,;}]{16,})([\"']?)"
 )
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
 PLACEHOLDER_HINTS = ("example", "dummy", "placeholder", "redacted", "changeme", "your_", "xxxx", "****")
