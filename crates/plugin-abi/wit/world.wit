@@ -1,0 +1,45 @@
+// Draft only. M4 must revalidate this world with the real sandbox and example
+// plugins before making any third-party stability promise.
+package polarark:plugin@0.0.1-draft;
+
+interface host-context {
+  record plugin-info {
+    plugin-id: string,
+    package-version: string,
+  }
+
+  enum log-level {
+    trace,
+    debug,
+    info,
+    warn,
+    error,
+  }
+
+  get-info: func() -> plugin-info;
+  log: func(level: log-level, message: string);
+}
+
+interface plugin {
+  record run-limits {
+    max-input-bytes: u32,
+    max-output-bytes: u32,
+    fuel: u64,
+  }
+
+  run: func(input: list<u8>, limits: run-limits) -> result<list<u8>, plugin-error>;
+}
+
+variant plugin-error {
+  invalid-input(string),
+  resource-limit(string),
+  cancelled,
+  internal(string),
+}
+
+// No ambient filesystem, network, command, or authentication interfaces are
+// imported. The manifest grants no permissions by default.
+world polarark-plugin {
+  import polarark:plugin/host-context;
+  export polarark:plugin/plugin;
+}

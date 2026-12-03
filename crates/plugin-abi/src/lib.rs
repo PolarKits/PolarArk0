@@ -1,17 +1,33 @@
-//! PolarArk plugin ABI and cross-boundary contract crate skeleton.
+//! PolarArk host/plugin ABI and cross-boundary contracts.
 //!
-//! Will host internal driver traits with maturity tiers, closed rule-package schemas,
-//! frontend DTOs, binary frame layouts, WIT definitions, and memory watchdog state transitions.
+//! This crate defines contracts only. It contains no database, SSH, or WASM
+//! runtime implementation. The WIT world is an M0 draft; third-party WIT
+//! stability is deferred until the M4 sandbox and example-plugin validation.
 
-/// Crate identifier for workspace smoke verification.
-pub const CRATE_NAME: &str = "plugin-abi";
+pub mod abi_traits;
+pub mod bridge_dto;
+pub mod columnar;
+pub mod error;
+pub mod memory_watchdog;
+pub mod plugin_manifest;
+pub mod rule_schema;
 
 #[cfg(test)]
-mod tests {
-    use super::CRATE_NAME;
+mod tests;
 
-    #[test]
-    fn crate_identity_matches() {
-        assert_eq!(CRATE_NAME, "plugin-abi");
-    }
-}
+pub use abi_traits::{
+    Capability, ConfirmedRemediation, DataSourceDriver, DriverCapabilities, DriverId,
+    DriverMetrics, ReadOnlyAudit, RelationalSqlDriver, RemediationPlanner, SupportTier,
+    TunnelDialer,
+};
+pub use bridge_dto::{
+    BridgeRequest, BridgeResponse, BuildProfile, CancellationToken, ChannelManifest,
+    DistributionChannel, GeometryRef, MobileRecoveryAction, ProfileCapabilityMatrix, StreamLimits,
+    WriteRecoveryState,
+};
+pub use error::AbiError;
+pub use plugin_manifest::PluginManifest;
+pub use rule_schema::{RulePackageManifest, RuleRegistry};
+
+/// Crate identifier retained for workspace smoke verification.
+pub const CRATE_NAME: &str = "plugin-abi";

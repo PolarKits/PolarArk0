@@ -1,0 +1,14 @@
+# Minimal M0 draft skeleton. Empty permissions is the default-deny policy.
+schema-version = 1
+plugin-id = "org.polarark.example"
+version = "0.1.0"
+world = "polarark:plugin/polarark-plugin@0.0.1-draft"
+entrypoint = "plugin.wasm"
+permissions = []
+
+[resources]
+max-memory-mib = 32
+max-fuel = 1_000_000
+max-input-bytes = 1_048_576
+max-output-bytes = 1_048_576
+timeout-ms = 5_000
