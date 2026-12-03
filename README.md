@@ -1,5 +1,7 @@
 # PolarArk（极地方舟）
 
+<!-- governance-validation: temporary PR for verifying the trusted governance status success path; not intended for merge. -->
+
 > **跨平台运维、简易无探针监控、数据管理、多 ER 关系图与安全基线工作台**  
 > 表现层 `TypeScript (SolidJS)` × 后端核心与全量内置驱动 `Rust` — 单仓库一体交付，按设备档管控运行期内存。
 
