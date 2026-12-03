@@ -1,5 +1,7 @@
 use crate::{CryptoError, fill_random};
 use sha2::{Digest, Sha256};
+use std::fmt;
+use std::ops::Deref;
 use zeroize::Zeroizing;
 
 /// Recovery-card format version.
@@ -13,6 +15,42 @@ const KEY_BASE32_CHARS: usize = 52;
 const CHECKSUM_BYTES: usize = 5;
 const CHECKSUM_BASE32_CHARS: usize = 8;
 const CHECKSUM_DOMAIN: &[u8] = b"polarark/secret-key-checksum/v1";
+
+/// A checksummed Crockford Base32 recovery card.
+///
+/// The card contains the Account Secret Key and is zeroized on drop.
+#[derive(zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
+pub struct RecoveryCard(Zeroizing<String>);
+
+impl RecoveryCard {
+    /// Returns the recovery card text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl Deref for RecoveryCard {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_str()
+    }
+}
+
+impl fmt::Display for RecoveryCard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl fmt::Debug for RecoveryCard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RecoveryCard")
+            .field("text", &"<redacted>")
+            .finish()
+    }
+}
 
 /// A 32-byte Account Secret Key used by the 2SKD scheme.
 ///
@@ -47,13 +85,13 @@ impl SecretKey {
     /// The checksum is the first five bytes of
     /// `SHA-256("polarark/secret-key-checksum/v1" || version || key)`.
     #[must_use]
-    pub fn encode_recovery_card(&self) -> String {
+    pub fn encode_recovery_card(&self) -> RecoveryCard {
         let checksum = checksum(self.as_bytes());
-        format!(
+        RecoveryCard(Zeroizing::new(format!(
             "{RECOVERY_CARD_PREFIX}-{}-{}",
             encode_base32(self.as_bytes()),
             encode_base32(&checksum)
-        )
+        )))
     }
 
     /// Decodes and verifies a version 1 recovery card.
@@ -254,7 +292,7 @@ mod tests {
                 .as_bytes(),
             key.as_bytes()
         );
-        assert!(!format!("{key:?}").contains(&card));
+        assert!(!format!("{key:?}").contains(card.as_str()));
     }
 
     #[test]

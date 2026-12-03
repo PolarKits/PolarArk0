@@ -44,13 +44,13 @@ pub enum CryptoError {
         allowed: u32,
     },
 
-    /// A previous KDF invocation panicked while holding the global lock.
-    #[error("global KDF lock is poisoned")]
-    KdfLockPoisoned,
-
     /// Argon2id rejected the password, salt, parameters, or output buffer.
     #[error("Argon2id derivation failed: {0}")]
     Argon2(#[from] argon2::Error),
+
+    /// HKDF rejected a pseudorandom key that was shorter than the hash output.
+    #[error("invalid HKDF pseudorandom key: {0}")]
+    HkdfPrk(#[from] hkdf::InvalidPrkLength),
 
     /// HKDF could not expand to the requested output length.
     #[error("HKDF expansion failed: {0}")]

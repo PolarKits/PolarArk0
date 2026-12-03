@@ -20,6 +20,8 @@ pub const MAX_LOCKED_KEY_BYTES: usize = 16 * 1024;
 /// Result of a best-effort root-key page lock request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MemoryLockStatus {
+    /// The allocation has not been locked.
+    NotLocked,
     /// The pages are locked.
     Locked,
     /// The operating system rejected the lock request; key use may continue.
@@ -34,7 +36,7 @@ pub enum MemoryLockStatus {
 /// remain pinned for the lifetime of the lock; moving it is prevented by type.
 pub struct LockedSecret<const N: usize> {
     bytes: Pin<Box<Zeroizing<[u8; N]>>>,
-    locked: bool,
+    status: MemoryLockStatus,
 }
 
 impl<const N: usize> LockedSecret<N> {
@@ -48,24 +50,25 @@ impl<const N: usize> LockedSecret<N> {
         }
         Ok(Self {
             bytes: Box::pin(Zeroizing::new(bytes)),
-            locked: false,
+            status: MemoryLockStatus::NotLocked,
         })
     }
 
     /// Attempts to lock the allocation's pages. Failure is non-fatal.
     pub fn lock(&mut self) -> MemoryLockStatus {
-        if self.locked {
+        if self.is_locked() {
             return MemoryLockStatus::Locked;
         }
         if N >= MAX_LOCKED_KEY_BYTES {
-            return MemoryLockStatus::Unsupported;
+            self.status = MemoryLockStatus::Unsupported;
+            return self.status;
         }
-        self.locked = lock_pages(&self.bytes.as_ref().get_ref()[..]);
-        if self.locked {
+        self.status = if lock_pages(&self.bytes.as_ref().get_ref()[..]) {
             MemoryLockStatus::Locked
         } else {
             MemoryLockStatus::Failed
-        }
+        };
+        self.status
     }
 
     /// Zeroizes the buffer and then unlocks its pages.
@@ -80,7 +83,13 @@ impl<const N: usize> LockedSecret<N> {
     /// Returns whether the pages are currently locked.
     #[must_use]
     pub const fn is_locked(&self) -> bool {
-        self.locked
+        matches!(self.status, MemoryLockStatus::Locked)
+    }
+
+    /// Returns the most recent memory-lock status.
+    #[must_use]
+    pub const fn lock_status(&self) -> MemoryLockStatus {
+        self.status
     }
 
     /// Returns the protected bytes.
@@ -96,10 +105,22 @@ impl<const N: usize> LockedSecret<N> {
         // Clear secret bytes before releasing locked pages so no unlocked
         // window contains the live key.
         self.bytes.as_mut().get_mut().zeroize();
-        if self.locked {
+        if self.is_locked() {
             unlock(&self.bytes.as_ref().get_ref()[..]);
-            self.locked = false;
         }
+        self.status = MemoryLockStatus::NotLocked;
+    }
+}
+
+impl LockedSecret<32> {
+    /// Creates a 32-byte root-key allocation and immediately attempts to lock it.
+    pub(crate) fn new_root_key(bytes: [u8; 32]) -> Self {
+        let mut secret = Self {
+            bytes: Box::pin(Zeroizing::new(bytes)),
+            status: MemoryLockStatus::NotLocked,
+        };
+        secret.lock();
+        secret
     }
 }
 
@@ -113,7 +134,7 @@ impl<const N: usize> fmt::Debug for LockedSecret<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LockedSecret")
             .field("size", &N)
-            .field("locked", &self.locked)
+            .field("status", &self.status)
             .field("bytes", &"<redacted>")
             .finish()
     }
@@ -207,7 +228,7 @@ mod tests {
     #[test]
     fn zeroize_precedes_unlock_callback() {
         let mut secret = LockedSecret::<32>::try_new([7; 32]).unwrap();
-        secret.locked = true;
+        secret.status = MemoryLockStatus::Locked;
         let mut callback_called = false;
         secret.zeroize_and_unlock_with(|bytes| {
             callback_called = true;

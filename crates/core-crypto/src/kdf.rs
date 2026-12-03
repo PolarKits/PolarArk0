@@ -18,6 +18,7 @@ pub const KDF_FORMAT_MIN_PARALLELISM: u32 = 1;
 pub const KDF_FORMAT_MAX_PARALLELISM: u32 = 16;
 
 const SECRET_KEY_INFO_PREFIX: &[u8] = b"sk";
+const PASSWORD_SALT_INFO: &[u8] = b"pw-salt";
 const MUK_INFO: &[u8] = b"polarark/muk/v1";
 
 static KDF_LOCK: Mutex<()> = Mutex::new(());
@@ -191,6 +192,18 @@ pub fn validate_kdf_for_budget(params: KdfParams, budget: &KdfBudget) -> Result<
     Ok(())
 }
 
+/// Derives the Argon2id password salt from the per-slot vault salt.
+///
+/// This is the architecture's `HKDF-Expand(vault_salt, "pw-salt")`: the
+/// 32-byte `vault_salt` is used directly as the HKDF-SHA256 pseudorandom key,
+/// and `pw-salt` is the expansion info string.
+pub fn derive_password_salt(vault_salt: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    let hkdf = Hkdf::<Sha256>::from_prk(vault_salt)?;
+    let mut salt_pw = Zeroizing::new([0_u8; 32]);
+    hkdf.expand(PASSWORD_SALT_INFO, salt_pw.as_mut())?;
+    Ok(salt_pw)
+}
+
 /// Derives the Secret Key branch with HKDF-SHA256.
 ///
 /// `info` is exactly `"sk" || key_id`, matching the architecture contract.
@@ -223,7 +236,7 @@ pub fn derive_muk(
     }
     validate_kdf_for_budget(slot.kdf_params, budget)?;
 
-    let _guard = lock_kdf()?;
+    let _guard = lock_kdf();
     #[cfg(test)]
     {
         begin_test_kdf();
@@ -242,11 +255,12 @@ pub fn derive_muk(
         .map_err(CryptoError::Argon2)?,
     );
     let mut k_pw = Zeroizing::new([0_u8; 32]);
+    let salt_pw = derive_password_salt(slot.salt)?;
     let mut blocks = allocate_argon2_blocks(argon2.params().block_count())?;
     hash_password_with_zeroized_memory(
         &argon2,
         master_password.as_bytes(),
-        slot.salt,
+        &salt_pw,
         k_pw.as_mut(),
         &mut blocks,
     )?;
@@ -286,8 +300,8 @@ fn hash_password_with_zeroized_memory(
     result.map_err(CryptoError::Argon2)
 }
 
-fn lock_kdf() -> Result<MutexGuard<'static, ()>, CryptoError> {
-    KDF_LOCK.lock().map_err(|_| CryptoError::KdfLockPoisoned)
+fn lock_kdf() -> MutexGuard<'static, ()> {
+    KDF_LOCK.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 #[cfg(test)]
@@ -326,7 +340,7 @@ mod tests {
         KDF_FORMAT_MAX_ITERATIONS, KDF_FORMAT_MAX_MEMORY_KIB, KDF_FORMAT_MAX_PARALLELISM,
         KDF_FORMAT_MIN_ITERATIONS, KDF_FORMAT_MIN_MEMORY_KIB, KDF_FORMAT_MIN_PARALLELISM,
         KdfBudget, KdfParams, KeySlot, MAX_ACTIVE_KDF, allocate_argon2_blocks, derive_muk,
-        generate_vault_salt, hash_password_with_zeroized_memory, validate_kdf_for_budget,
+        generate_vault_salt, hash_password_with_zeroized_memory, lock_kdf, validate_kdf_for_budget,
         validate_kdf_format, validate_memory_parallelism_relation,
     };
     use crate::aad::VrkAad;
@@ -523,6 +537,19 @@ mod tests {
             derive_muk(&empty_password, &secret_key, &slot(&salt), &low_budget()),
             Err(CryptoError::EmptyMasterPassword)
         ));
+    }
+
+    #[test]
+    fn kdf_lock_recovers_after_panic() {
+        let panic = std::panic::catch_unwind(|| {
+            let _guard = lock_kdf();
+            panic!("poison KDF lock for recovery test");
+        });
+        assert!(panic.is_err());
+
+        let salt = generate_vault_salt();
+        let secret_key = SecretKey::generate();
+        assert!(derive_muk(&random_password(), &secret_key, &slot(&salt), &low_budget()).is_ok());
     }
 
     #[test]

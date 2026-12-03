@@ -29,12 +29,12 @@ pub use error::CryptoError;
 pub use kdf::{
     DEFAULT_KDF_PARAMS, KDF_FORMAT_MAX_ITERATIONS, KDF_FORMAT_MAX_MEMORY_KIB,
     KDF_FORMAT_MAX_PARALLELISM, KDF_FORMAT_MIN_ITERATIONS, KDF_FORMAT_MIN_MEMORY_KIB,
-    KDF_FORMAT_MIN_PARALLELISM, KdfBudget, KdfParams, KeySlot, derive_muk,
+    KDF_FORMAT_MIN_PARALLELISM, KdfBudget, KdfParams, KeySlot, derive_muk, derive_password_salt,
     derive_secret_key_component, generate_vault_salt, validate_kdf_for_budget, validate_kdf_format,
 };
 pub use keys::{DataEncryptionKey, MasterUnlockKey, VaultKey, VaultRootKey};
 pub use mem_guard::{LockedSecret, MAX_LOCKED_KEY_BYTES, MemoryLockStatus};
-pub use secret_key::{RECOVERY_CARD_PREFIX, RECOVERY_CARD_VERSION, SecretKey};
+pub use secret_key::{RECOVERY_CARD_PREFIX, RECOVERY_CARD_VERSION, RecoveryCard, SecretKey};
 pub use signature::verify_ed25519;
 pub use x25519::{X25519PublicKey, X25519SecretKey, X25519SharedSecret};
 

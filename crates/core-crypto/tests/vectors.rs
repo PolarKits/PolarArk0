@@ -5,7 +5,8 @@
 
 use core_crypto::{
     CipherSuite, Envelope, ItemContext, KdfBudget, KdfParams, KeySlot, SecretKey, X25519PublicKey,
-    X25519SecretKey, derive_muk, derive_secret_key_component, open, verify_ed25519,
+    X25519SecretKey, derive_muk, derive_password_salt, derive_secret_key_component, open,
+    verify_ed25519,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -80,7 +81,7 @@ fn vector_1_secret_key_recovery_card_v1() {
     let fixtures = load_fixtures();
     let expected = fixture_value(&fixtures, "recovery_card");
     let secret_key = fixture_secret_key(&fixtures);
-    assert_eq!(secret_key.encode_recovery_card(), expected);
+    assert_eq!(secret_key.encode_recovery_card().as_str(), expected);
     assert_eq!(
         SecretKey::from_recovery_card(expected).unwrap().as_bytes(),
         secret_key.as_bytes()
@@ -189,6 +190,13 @@ fn vector_6_two_skd_muk_v1() {
     )
     .unwrap();
     assert_eq!(muk.as_bytes(), &fixture_array::<32>(&fixtures, "muk_hex"));
+}
+
+#[test]
+fn vector_9_password_salt_hkdf_expand_v1() {
+    let fixtures = load_fixtures();
+    let salt_pw = derive_password_salt(&fixture_array(&fixtures, "salt_hex")).unwrap();
+    assert_eq!(salt_pw.as_slice(), fixture_hex(&fixtures, "salt_pw_hex"));
 }
 
 #[test]
