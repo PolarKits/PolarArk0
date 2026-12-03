@@ -1,7 +1,18 @@
-//! PolarArk encrypted asset vault crate skeleton.
+//! PolarArk in-memory asset hierarchy, inheritance and recovery model.
 //!
-//! Will host the asset model, multi-level group inheritance engine,
-//! encrypted metadata storage, FTS5 cache, and rollback protection.
+//! This crate deliberately contains no persistence, network, driver or re-encryption code.
+
+mod graph;
+mod inheritance;
+mod model;
+
+pub use graph::{Error, Graph, Move};
+pub use inheritance::{EffectivePolicy, ResolvedField};
+pub use model::{
+    Asset, AssetCategory, AssetKind, ConnectionConfig, Credential, Group, GroupPolicy, Hlc, Id,
+    InheritPolicy, JumpHop, MonitorPolicy, ProxyConfig, RecoveryArea, Result, SafetyTier, Secret,
+    SpatialFormat,
+};
 
 /// Crate identifier for workspace smoke verification.
 pub const CRATE_NAME: &str = "core-vault";
