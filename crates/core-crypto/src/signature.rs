@@ -1,0 +1,49 @@
+use crate::CryptoError;
+use ed25519_dalek::{Signature, VerifyingKey};
+
+/// Verifies an Ed25519 signature using strict point and scalar checks.
+///
+/// Callers must include the plugin or rule-package domain in `message` before
+/// signing; this function intentionally performs no implicit message rewrite.
+pub fn verify_ed25519(
+    public_key: &[u8; 32],
+    message: &[u8],
+    signature: &[u8; 64],
+) -> Result<(), CryptoError> {
+    let verifying_key = VerifyingKey::from_bytes(public_key)?;
+    let signature = Signature::from_bytes(signature);
+    verifying_key
+        .verify_strict(message, &signature)
+        .map_err(|_| CryptoError::SignatureVerificationFailed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verify_ed25519;
+
+    const PUBLIC_KEY: [u8; 32] = [
+        0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07,
+        0x3a, 0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07,
+        0x51, 0x1a,
+    ];
+    const SIGNATURE: [u8; 64] = [
+        0xe5, 0x56, 0x43, 0x00, 0xc3, 0x60, 0xac, 0x72, 0x90, 0x86, 0xe2, 0xcc, 0x80, 0x6e, 0x82,
+        0x8a, 0x84, 0x87, 0x7f, 0x1e, 0xb8, 0xe5, 0xd9, 0x74, 0xd8, 0x73, 0xe0, 0x65, 0x22, 0x49,
+        0x01, 0x55, 0x5f, 0xb8, 0x82, 0x15, 0x90, 0xa3, 0x3b, 0xac, 0xc6, 0x1e, 0x39, 0x70, 0x1c,
+        0xf9, 0xb4, 0x6b, 0xd2, 0x5b, 0xf5, 0xf0, 0x59, 0x5b, 0xbe, 0x24, 0x65, 0x51, 0x41, 0x43,
+        0x8e, 0x7a, 0x10, 0x0b,
+    ];
+
+    #[test]
+    fn verifies_rfc8032_test_vector() {
+        verify_ed25519(&PUBLIC_KEY, b"", &SIGNATURE).unwrap();
+    }
+
+    #[test]
+    fn rejects_message_and_signature_tampering() {
+        assert!(verify_ed25519(&PUBLIC_KEY, b"x", &SIGNATURE).is_err());
+        let mut changed = SIGNATURE;
+        changed[0] ^= 1;
+        assert!(verify_ed25519(&PUBLIC_KEY, b"", &changed).is_err());
+    }
+}
