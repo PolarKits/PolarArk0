@@ -194,4 +194,39 @@ describe("ai-pr-review", () => {
     assert.match(rendered, /`COMMENT`/);
     assert.match(rendered, /整体逻辑清晰，暂无明显安全问题。/);
   });
+
+  it("resolves max_tokens safely and diagnoses reasoning-exhausted empty content", () => {
+    const pyCode = `
+import importlib.util, io, contextlib, json
+spec = importlib.util.spec_from_file_location("ai_pr_review", ${JSON.stringify(SCRIPT)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+assert mod.resolve_max_tokens(None) == 16384
+assert mod.resolve_max_tokens("8192") == 8192
+assert mod.resolve_max_tokens("512") == 16384
+assert mod.resolve_max_tokens("999999") == 16384
+assert mod.resolve_max_tokens("invalid") == 16384
+
+assert mod.extract_model_content({"choices": [{"finish_reason": "stop", "message": {"content": "ok"}}]}) == "ok"
+
+buf = io.StringIO()
+with contextlib.redirect_stderr(buf):
+    diag = mod.extract_model_content({
+        "choices": [{
+            "finish_reason": "length",
+            "message": {"content": "", "reasoning_content": "thinking..."}
+        }],
+        "usage": {"completion_tokens": 4096}
+    })
+assert "finish_reason=length" in diag
+assert "AI_REVIEW_MAX_TOKENS" in diag
+assert "finish_reason='length'" in buf.getvalue()
+assert "has_reasoning=True" in buf.getvalue()
+print("PY_HELPERS_OK")
+`;
+    const res = spawnSync("python3", ["-c", pyCode], { encoding: "utf8" });
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /PY_HELPERS_OK/);
+  });
 });

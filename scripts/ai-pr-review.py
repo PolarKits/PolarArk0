@@ -26,6 +26,7 @@ sys.dont_write_bytecode = True
 MARKER = "<!-- polarark-ai-review -->"
 DEFAULT_BASE_URL = "https://api.stepfun.ai/step_plan/v1"
 DEFAULT_MODEL = "step-5-preview"
+DEFAULT_MAX_TOKENS = 16384
 MAX_DIFF_CHARS = 120_000
 SKIP_DIFF_FILES = {"Cargo.lock", "pnpm-lock.yaml", "package-lock.json", "yarn.lock"}
 
@@ -327,6 +328,46 @@ def _upsert_sticky_comment(api_base: str, pr_number: int, token: str | None, bod
         )
 
 
+def resolve_max_tokens(raw_env: str | None) -> int:
+    """Resolve max_tokens budget from env, clamped to [1024, 65536]."""
+    if raw_env is None or not raw_env.strip():
+        return DEFAULT_MAX_TOKENS
+    try:
+        parsed = int(raw_env.strip())
+    except ValueError:
+        return DEFAULT_MAX_TOKENS
+    if 1024 <= parsed <= 65536:
+        return parsed
+    return DEFAULT_MAX_TOKENS
+
+
+def extract_model_content(data: dict) -> str:
+    """Extract chat completion text, diagnosing empty reasoning-exhausted responses."""
+    choices = data.get("choices") or []
+    if not choices or not isinstance(choices[0], dict):
+        raw_preview = json.dumps(data, ensure_ascii=False)[:500]
+        raise RuntimeError(f"Unexpected chat completions response: {raw_preview}")
+
+    choice = choices[0]
+    message = choice.get("message") or {}
+    content = str(message.get("content") or "").strip()
+    if content:
+        return content
+
+    finish_reason = str(choice.get("finish_reason") or "")
+    reasoning = str(message.get("reasoning_content") or message.get("reasoning") or "").strip()
+    usage = data.get("usage")
+    usage_str = json.dumps(usage, ensure_ascii=False) if isinstance(usage, dict) else "{}"
+    print(
+        f"WARN: empty model content (finish_reason={finish_reason!r}, "
+        f"has_reasoning={bool(reasoning)}, usage={usage_str})",
+        file=sys.stderr,
+    )
+    if finish_reason == "length":
+        return "模型在思考阶段耗尽 max_tokens 预算（finish_reason=length），未生成正文；可调高 AI_REVIEW_MAX_TOKENS 或拆分较小 PR Diff。"
+    return ""
+
+
 def _call_stepfun(
     *,
     base_url: str,
@@ -363,7 +404,7 @@ def _call_stepfun(
         {
             "model": model,
             "temperature": 0.1,
-            "max_tokens": 4096,
+            "max_tokens": resolve_max_tokens(os.environ.get("AI_REVIEW_MAX_TOKENS")),
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -381,14 +422,10 @@ def _call_stepfun(
             "User-Agent": "polarark-ai-review",
         },
         payload=payload,
-        timeout=120,
+        timeout=240,
     )
     data = json.loads(raw)
-    choices = data.get("choices") or []
-    if not choices or not isinstance(choices[0], dict):
-        raise RuntimeError(f"Unexpected chat completions response: {raw[:500]}")
-    message = choices[0].get("message") or {}
-    return str(message.get("content") or "")
+    return extract_model_content(data)
 
 
 def main(argv: list[str]) -> int:
