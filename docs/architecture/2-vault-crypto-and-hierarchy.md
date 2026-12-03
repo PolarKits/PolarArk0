@@ -59,7 +59,7 @@ Master Password (NFKC 规范化)            Account Secret Key (32B CSPRNG，编
    - 所有敏感字节封装为 `Zeroizing` / `Pin<Box<Zeroizing<...>>>`，严禁敏感凭据经 `serde_json::Value` 或普通 `String` 中转造成堆拷贝残留；
    - `mlock` / `VirtualLock` 仅锁定 `< 16 KiB` 根密钥小页（`MUK` / `VRK` / `VK`），绝不锁定 64 MiB Argon2 缓冲；受系统限制失败时优雅降级并在 UI 提示安全状态；
    - 桌面 Linux 启动后设置 `RLIMIT_CORE = 0` 并补充 `prctl(PR_SET_DUMPABLE, 0)`；
-   - `unsafe` 只允许出现在 `crates/core-crypto::mem_guard` 与 `apps/tauri/src/platform/`，模块级 `#[allow(unsafe_code)]` 且逐处附 `// SAFETY:` 注释。
+   - `unsafe` 只允许出现在 `crates/core-crypto::mem_guard` 与 `apps/tauri/src/platform/`，模块级优先使用 `#[expect(unsafe_code, reason = "...")]` 且每个独立 `unsafe {}` 块逐处附 `// SAFETY:` 注释。
 2. **分平台安全剪贴板**：Windows 禁用云同步与历史并 30s 清空；macOS 附加 Concealed/Transient 标记；iOS 使用 `localOnly + expirationDate`；Android 13+ 使用 `EXTRA_IS_SENSITIVE`；Linux Wayland 采用短生命周期 selection 并提示第三方剪贴板管理风险。
 
 ---

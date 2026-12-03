@@ -58,7 +58,7 @@
 4. **PR、CI 与分级合并**：
    - 提交 PR，正文按 `.github/PULL_REQUEST_TEMPLATE.md` 填写 `Closes #<n>` 与 `bash scripts/verify-gate.sh` 真实输出；
    - 第三方 GitHub Actions 尽量固定完整 40 位 Commit SHA，普通 PR 在低权限 runner 上运行且不暴露发布/商店签名凭据；
-   - **常规任务 / Bug PR**：等待 GitHub CI（`CI & Commit Guard`、`MSRV 1.97`、`RustSec Audit`）全绿 + 跨模型独立只读审查绑定当前 HEAD SHA 输出结构化 `PASS` → 采用 Squash Merge 合入 `main` 并清理临时 worktree 与 `.scratch/issues/<n>/`。
+   - **常规任务 / Bug PR**：等待 GitHub CI（`CI & Commit Guard`、`MSRV 1.100.1`、`RustSec Audit`）全绿 + 跨模型独立只读审查绑定当前 HEAD SHA 输出结构化 `PASS` → 采用 Squash Merge 合入 `main` 并清理临时 worktree 与 `.scratch/issues/<n>/`。
    - **高风险路径 PR**（`.github/CODEOWNERS` 与路径策略标记的加密、Vault 格式、治理/CI、签名、M7 修复执行、新页面/UI 基线变更）：在 CI 与跨模型审查通过后，还必须由 `@janssenkm` 针对当前 HEAD SHA 确认放行（修改受保护路径须添加 `approved:protected` 标签）方可合入。
 
 ---

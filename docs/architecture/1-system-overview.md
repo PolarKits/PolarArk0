@@ -23,7 +23,13 @@
 5. **安全基线检测与加固边界（M7）**：
    - 每条控制项严格分离只读 `audit`（零远端配置变更）与可选确认式 `remediation`（输出修改方案、配置 Diff、风险等级、自动备份路径、语法预检与可记录恢复路径，默认不自动执行）；
    - 仅承诺规则库明确标记且可技术验证的检查项，记录不可自动判定条件与人工复核项，**不以扫描通过率替代 CIS / ISO 27001 / NIS2 / 等保 2.0 整体合规认证**。
-6. **`unsafe` 边界**：`unsafe` 只允许出现在明确列出的平台模块里——`crates/core-crypto::mem_guard` 与 `apps/tauri/src/platform/`（平台剪贴板与系统调用封装）——模块级标注 `#[allow(unsafe_code)]` 且逐处附 `// SAFETY:` 注释；其余模块零容忍。
+6. **`unsafe` 边界**：全仓强制执行 `unsafe_code = "deny"`、`unsafe_op_in_unsafe_fn = "deny"`、`clippy::undocumented_unsafe_blocks = "deny"` 与 `clippy::multiple_unsafe_ops_per_block = "deny"`；`unsafe` 只允许出现在明确列出的平台模块里——`crates/core-crypto::mem_guard` 与 `apps/tauri/src/platform/`（平台剪贴板与系统调用封装）——模块级优先使用 `#[expect(unsafe_code, reason = "...")]` 且每个独立 `unsafe {}` 块逐处附 `// SAFETY:` 注释；其余模块零容忍。
+7. **Rust 2024 / 1.100.1 编码与契约基线**：
+   - 库 crate（`crates/*`、`drivers/*`）公开 API 一律使用 `thiserror` 结构化错误枚举，禁止暴露 `anyhow::Error`（`anyhow` 仅限 `apps/*` 顶层入口与测试）；
+   - 敏感密钥与凭据使用强类型 Newtype 包装，禁止 `#[derive(Debug)]`（必须手写脱敏 `Debug`），`#[tracing::instrument]` 默认 `skip_all` 防日志泄密；
+   - `crates/plugin-abi` 异步 Trait 若需动态分发须显式采用 `dyn` 兼容模式（`BoxFuture` / `async-trait`）或静态 `enum` 分发（原生 AFIT 不支持 `dyn Trait`）；
+   - 统一 Rust 2018+ 模块布局（`foo.rs` + `foo/`，不再新增 `mod.rs`），内部实现默认 `pub(crate)`，优先使用 `#[expect(..., reason = "...")]` 替代 `#[allow(...)]`；
+   - Cargo Profile 裁剪校验按独立 `-p ... --no-default-features --features <profile>` 执行以防 feature unification 漏检；构建产物脚本通过 `--message-format=json` 获取路径并兼容 `v0` 符号修饰。
 
 ---
 
@@ -67,7 +73,7 @@
 | VNC 客户端视图 | `@novnc/novnc 1.7.0` + Rust 安全隧道代理 | **MPL-2.0** | 按原样依赖使用，按需懒加载与显式销毁 |
 | 多 ER 关系图绘制 *(M3)* | `@antv/x6` + `elkjs` | MIT / **EPL-2.0** | 按需动态加载，关页调用 `graph.dispose()` 释放画布资源；`elkjs` 原样使用商业合规 |
 
-### 2. Rust 核心依赖（MSRV = `1.97`，当前工具链 `1.99`）
+### 2. Rust 核心依赖（MSRV = `1.100.1`，当前工具链 `1.100.1`）
 
 | 模块 | Crate 与锁定版本 | 协议 | 关键约束与成熟度 |
 | :--- | :--- | :--- | :--- |

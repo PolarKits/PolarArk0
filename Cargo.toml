@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
     "crates/core-crypto",
     "crates/core-vault",
@@ -10,11 +10,12 @@ members = [
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-rust-version = "1.97"
+rust-version = "1.100.1"
 authors = ["PolarKits"]
 
 [workspace.lints.rust]
-unsafe_code = "warn"
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
@@ -22,6 +23,14 @@ todo = "deny"
 unimplemented = "deny"
 unwrap_used = "warn"
 expect_used = "warn"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+dbg_macro = "deny"
+
+[workspace.lints.cargo]
+unused_dependencies = "deny"
+# Pre-pinned M0-M4 approved version catalog in [workspace.dependencies]; tighten after M4 drivers land.
+unused_workspace_dependencies = "allow"
 
 [workspace.dependencies]
 # Core async & serialization (external-dep & native-exception policy in docs/architecture/5-external-dependencies.md)
@@ -71,3 +80,11 @@ wasmtime-wasi-http = "51.0.0"
 sm2 = "0.14.0"
 sm3 = "0.5.0"
 sm4 = "0.6.0"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

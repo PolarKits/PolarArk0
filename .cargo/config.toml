@@ -1,0 +1,6 @@
+# PolarArk Cargo workspace configuration (protected file; changes require ADR approval).
+
+[registry]
+# Supply-chain dependency cooldown (Cargo 1.100+): ignore newly published versions
+# within 3 days unless already pinned in Cargo.lock.
+global-min-publish-age = "3 days"

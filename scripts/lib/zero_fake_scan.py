@@ -19,7 +19,7 @@ import sys
 
 sys.dont_write_bytecode = True
 
-RUST_SCAN_DIRS = ("crates", "drivers", "apps", "packages")
+RUST_SCAN_DIRS = ("crates", "drivers", "plugins", "baselines", "apps", "packages")
 RUST_SKIP_PARTS = {"target", "node_modules", "vendor", ".git", ".scratch"}
 
 JS_SCAN_DIRS = ("apps", "packages")
