@@ -2,12 +2,16 @@
 //!
 //! `MasterUnlockKey` wraps the Vault Root Key, `VaultRootKey` wraps the personal
 //! `VaultKey`, and `VaultKey` wraps per-item, per-revision
-//! `DataEncryptionKey` values. Every root key is stored in a pinned,
-//! zeroizing allocation and attempts best-effort page locking on construction.
+//! `DataEncryptionKey` values. MUK, VRK, and VK are stored in pinned,
+//! zeroizing allocations and attempt best-effort page locking on construction.
+//! DEKs use the same pinned zeroizing storage but do not lock pages, avoiding
+//! competition for the process's `RLIMIT_MEMLOCK` budget.
 
 use crate::CryptoError;
 use crate::mem_guard::{LockedSecret, MemoryLockStatus};
 use std::fmt;
+use std::pin::Pin;
+use zeroize::Zeroizing;
 
 /// The 256-bit Master Unlock Key (MUK).
 pub struct MasterUnlockKey(LockedSecret<32>);
@@ -172,13 +176,15 @@ impl TryFrom<&[u8]> for VaultKey {
 }
 
 /// A per-item, per-revision 256-bit Data Encryption Key (DEK).
-pub struct DataEncryptionKey(LockedSecret<32>);
+///
+/// DEKs are pinned and zeroized but deliberately do not lock pages.
+pub struct DataEncryptionKey(Pin<Box<Zeroizing<[u8; 32]>>>);
 
 impl DataEncryptionKey {
-    /// Creates a key from exactly 32 bytes and attempts best-effort page locking.
+    /// Creates a key from exactly 32 bytes without locking pages.
     #[must_use]
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(LockedSecret::<32>::new_root_key(bytes))
+        Self(Box::pin(Zeroizing::new(bytes)))
     }
 
     /// Generates a 256-bit key from the operating system CSPRNG.
@@ -190,24 +196,24 @@ impl DataEncryptionKey {
     /// Returns the secret key bytes.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8; 32] {
-        self.0.as_bytes()
+        self.0.as_ref().get_ref()
     }
 
-    /// Retries best-effort page locking after an earlier failure.
+    /// DEKs never lock pages, so this always returns `NotLocked`.
     pub fn lock(&mut self) -> MemoryLockStatus {
-        self.0.lock()
+        MemoryLockStatus::NotLocked
     }
 
-    /// Returns whether the key's pages are currently locked.
+    /// DEKs never lock pages.
     #[must_use]
-    pub fn is_locked(&self) -> bool {
-        self.0.is_locked()
+    pub const fn is_locked(&self) -> bool {
+        false
     }
 
-    /// Returns the most recent memory-lock status.
+    /// DEKs never lock pages.
     #[must_use]
-    pub fn lock_status(&self) -> MemoryLockStatus {
-        self.0.lock_status()
+    pub const fn lock_status(&self) -> MemoryLockStatus {
+        MemoryLockStatus::NotLocked
     }
 }
 
@@ -251,6 +257,13 @@ mod tests {
         assert!(bytes.len() < MAX_LOCKED_KEY_BYTES);
     }
 
+    fn assert_dek_state(dek: &mut DataEncryptionKey) {
+        assert_eq!(dek.lock_status(), MemoryLockStatus::NotLocked);
+        assert!(!dek.is_locked());
+        assert_eq!(dek.lock(), MemoryLockStatus::NotLocked);
+        assert_eq!(dek.as_bytes().len(), 32);
+    }
+
     #[test]
     fn generated_root_keys_use_best_effort_page_locking() {
         let muk = MasterUnlockKey::generate();
@@ -259,8 +272,8 @@ mod tests {
         assert_root_key_state(vrk.lock_status(), vrk.is_locked(), vrk.as_bytes());
         let vk = VaultKey::generate();
         assert_root_key_state(vk.lock_status(), vk.is_locked(), vk.as_bytes());
-        let dek = DataEncryptionKey::generate();
-        assert_root_key_state(dek.lock_status(), dek.is_locked(), dek.as_bytes());
+        let mut dek = DataEncryptionKey::generate();
+        assert_dek_state(&mut dek);
     }
 
     #[test]
@@ -275,8 +288,8 @@ mod tests {
         let vk = VaultKey::from_bytes(bytes);
         assert_eq!(vk.as_bytes(), &bytes);
         assert_root_key_state(vk.lock_status(), vk.is_locked(), vk.as_bytes());
-        let dek = DataEncryptionKey::try_from(bytes.as_slice()).unwrap();
+        let mut dek = DataEncryptionKey::try_from(bytes.as_slice()).unwrap();
         assert_eq!(dek.as_bytes(), &bytes);
-        assert_root_key_state(dek.lock_status(), dek.is_locked(), dek.as_bytes());
+        assert_dek_state(&mut dek);
     }
 }

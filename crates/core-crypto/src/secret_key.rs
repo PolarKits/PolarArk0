@@ -1,7 +1,6 @@
 use crate::{CryptoError, fill_random};
 use sha2::{Digest, Sha256};
 use std::fmt;
-use std::ops::Deref;
 use zeroize::Zeroizing;
 
 /// Recovery-card format version.
@@ -30,10 +29,8 @@ impl RecoveryCard {
     }
 }
 
-impl Deref for RecoveryCard {
-    type Target = str;
-
-    fn deref(&self) -> &Self::Target {
+impl AsRef<str> for RecoveryCard {
+    fn as_ref(&self) -> &str {
         self.0.as_str()
     }
 }
@@ -282,12 +279,12 @@ mod tests {
     fn recovery_card_round_trips_and_redacts_debug() {
         let key = SecretKey::generate();
         let card = key.encode_recovery_card();
-        assert!(card.starts_with("SK1-"));
-        assert_eq!(card.len(), 65);
-        let decoded = SecretKey::from_recovery_card(&card).unwrap();
+        assert!(card.as_str().starts_with("SK1-"));
+        assert_eq!(card.as_str().len(), 65);
+        let decoded = SecretKey::from_recovery_card(card.as_str()).unwrap();
         assert_eq!(decoded.as_bytes(), key.as_bytes());
         assert_eq!(
-            SecretKey::from_recovery_card(&card.to_ascii_lowercase())
+            SecretKey::from_recovery_card(&card.as_str().to_ascii_lowercase())
                 .unwrap()
                 .as_bytes(),
             key.as_bytes()
@@ -299,23 +296,23 @@ mod tests {
     fn recovery_card_rejects_checksum_and_format_errors() {
         let key = SecretKey::generate();
         let card = key.encode_recovery_card();
-        let mut bytes = card.as_bytes().to_vec();
+        let mut bytes = card.as_str().as_bytes().to_vec();
         let last = bytes.len() - 1;
         bytes[last] = if bytes[last] == b'0' { b'1' } else { b'0' };
         assert!(SecretKey::from_recovery_card(&String::from_utf8(bytes).unwrap()).is_err());
 
         assert!(matches!(
-            SecretKey::from_recovery_card(&format!("SK2{}", &card[3..])),
+            SecretKey::from_recovery_card(&format!("SK2{}", &card.as_str()[3..])),
             Err(CryptoError::UnsupportedRecoveryCardVersion(2))
         ));
         for prefix in ["SK01", "SK00", "SK+1"] {
             assert!(matches!(
-                SecretKey::from_recovery_card(&format!("{prefix}{}", &card[3..])),
+                SecretKey::from_recovery_card(&format!("{prefix}{}", &card.as_str()[3..])),
                 Err(CryptoError::InvalidRecoveryCard)
             ));
         }
-        assert!(SecretKey::from_recovery_card(&format!("XX{}", &card[2..])).is_err());
-        let mut ambiguous = card.chars().collect::<Vec<_>>();
+        assert!(SecretKey::from_recovery_card(&format!("XX{}", &card.as_str()[2..])).is_err());
+        let mut ambiguous = card.as_str().chars().collect::<Vec<_>>();
         ambiguous[4] = 'O';
         assert!(SecretKey::from_recovery_card(&ambiguous.into_iter().collect::<String>()).is_err());
     }
