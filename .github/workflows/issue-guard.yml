@@ -3,6 +3,8 @@ name: Issue Spec Guard
 on:
   issues:
     types: [opened, edited, reopened, labeled, unlabeled, milestoned, demilestoned]
+  issue_comment:
+    types: [created]
   workflow_dispatch:
     inputs:
       issue_number:
@@ -21,6 +23,7 @@ concurrency:
 jobs:
   validate-issue:
     name: Validate Issue Spec
+    if: github.event_name != 'issue_comment' || (!github.event.issue.pull_request && contains(github.event.comment.body, '/adopt'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout guard script
@@ -40,7 +43,7 @@ jobs:
               "scripts",
               "issue-guard.mjs"
             );
-            const { evaluate, apply } = await import(pathToFileURL(modulePath).href);
+            const { evaluate, apply, listAllComments } = await import(pathToFileURL(modulePath).href);
 
             const isDispatch = context.eventName === "workflow_dispatch";
             const number = isDispatch
@@ -77,6 +80,36 @@ jobs:
               }
             }
 
+            let adoptedByMaintainer = false;
+            if (!trusted.has(String(authorAssociation || "").toUpperCase())) {
+              const comments = await listAllComments(github, owner, repo, number);
+              adoptedByMaintainer = comments.some((c) => {
+                const assoc = String((c && c.author_association) || "").toUpperCase();
+                return trusted.has(assoc) && /(?:^|\s)\/adopt\b/i.test(String((c && c.body) || ""));
+              });
+            }
+
+            const { data: milestoneList } = await github.rest.issues.listMilestones({
+              owner,
+              repo,
+              state: "open",
+              per_page: 50,
+            });
+            const openMilestones = (milestoneList || []).map((m) => m.title);
+
+            let openBlockers = [];
+            try {
+              const depRes = await github.request(
+                "GET /repos/{owner}/{repo}/issues/{issue_number}/dependencies/blocked_by",
+                { owner, repo, issue_number: number, per_page: 50 }
+              );
+              openBlockers = (depRes.data || [])
+                .filter((b) => String(b.state || "").toLowerCase() === "open")
+                .map((b) => b.number);
+            } catch (_) {
+              // Fallback gracefully when dependencies API is unavailable.
+            }
+
             const result = evaluate({
               number: issue.number,
               title: issue.title || "",
@@ -84,6 +117,9 @@ jobs:
               labels: (issue.labels || []).map((l) => (typeof l === "string" ? l : l.name)),
               authorAssociation,
               milestoneTitle: issue.milestone ? issue.milestone.title : null,
+              openMilestones,
+              openBlockers,
+              adoptedByMaintainer,
             });
 
             await apply(github, owner, repo, issue.number, result);

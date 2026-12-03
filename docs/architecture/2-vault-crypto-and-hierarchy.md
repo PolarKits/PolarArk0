@@ -31,9 +31,9 @@ Master Password (NFKC 规范化)            Account Secret Key (32B CSPRNG，编
 ### 1.2 2SKD 与 KDF 安全边界
 - **`vault_salt`**：每个密钥槽使用独立 **32 字节 CSPRNG** 随机数；Secret Key 绝不送入 64 MiB Argon2id 工作内存（避免大内存无法 `mlock` 引发 Swap 侧信道暴露，同时保持密码校验与参数迁移独立）。
 - **恢复卡编码**：Secret Key 采用 `版本前缀 + Crockford Base32 + 校验和` 格式展示与导出（防抄错），严禁自动生成明文 PDF 落盘。
-- **Argon2id 上下界与并发锁**：
-  - 下限：`memory_kib >= 19 * 1024`（19 MiB）、`iterations >= 2`、`parallelism >= 1`，且满足 Argon2 规范 `memory_kib >= 8 * parallelism`；
-  - 上限（防恶意 `manifest.json` 触发 OOM DoS）：`memory_kib <= 1024 * 1024`（1 GiB）、`iterations <= 32`、`parallelism <= 16`；
+- **Argon2id 上下界、设备预算与并发锁**：
+  - **格式允许硬上下界**：下限 `memory_kib >= 19 * 1024`（19 MiB）、`iterations >= 2`、`parallelism >= 1`，且满足 Argon2 规范 `memory_kib >= 8 * parallelism`；上限（防恶意 `manifest.json` 触发 OOM DoS）`memory_kib <= 1024 * 1024`（1 GiB）、`iterations <= 32`、`parallelism <= 16`；
+  - **设备档运行期可执行预算（与格式上限严格分离）**：即使某个密钥槽的参数处于上述格式允许硬上限内，解锁前仍须校验其 `memory_kib` 是否超出当前设备档安全可执行预算（如移动端/受限设备实时可用内存余量）；超限时在分配 Argon2 缓冲前即拒绝执行并提示切换绑定同一 `VRK` 的低配 MUK 密钥槽，严禁硬分配触发 Jetsam/OOM；
   - 解锁派生强制全局单并发锁（并发度 = 1），避免移动端/低配设备多路并发派生叠加触发 OOM/Jetsam；
   - `kdf_params`、`salt` 与 `manifest_version` 强制写入 `VRK` 密文信封的 AAD 中，客户端同时拒绝低于本地安全下限的参数配置；跨高/低配设备解锁同一 Vault 时，通过为低配设备额外派生绑定同一 `VRK` 的**多 MUK 密钥槽**实现。
 
@@ -92,9 +92,10 @@ vault_root/
 │   └── <ab>/<HMAC(K_blob, plaintext) | random_blob_id>.blob.enc # 盲化内容寻址/随机填充块（禁止裸 sha256）
 ├── oplog/
 │   └── <HMAC(K_path, device_id)>/<random_op_id>.op.enc         # 盲化设备键与随机文件名
-└── local_cache/                                    # 【绝不同步】本地可重建 FTS5 全文索引与图标缓存
+└── local_cache/                                    # 【绝不同步】仅存图标/非敏感缓存；FTS5 默认走内存库，严禁默认明文落盘
 ```
 
+- **FTS5 全文索引保密性边界**：“可重建且不同步”不等价于允许明文落盘。`FTS5` 全文索引默认仅在解锁会话的内存 SQLite（`:memory:`，关闭/锁库即销毁）中从密文库 `vault.db` 按有界批次流式重建，**严禁将未加密的 FTS5 索引表、SQLite WAL 或临时文件默认写入磁盘**；未来若需持久化索引缓存，必须对索引库整页或字段级加密落盘后方可启用。
 - 支持 WebDAV / S3 / 自托管零知识中继；采用带 HLC + `parent_rev` 的字段级 Op-CRDT 合并，并发冲突保留双值；分组与凭据采用 Tombstone 软删除，冲突成环按确定性 HLC `break_cycle` 破环并移入系统 `Recovered` / `Unassigned` 恢复区。
 
 ---

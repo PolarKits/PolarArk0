@@ -118,7 +118,17 @@ function extractMilestone(sections) {
   return match ? `M${match[1]}` : null;
 }
 
-export function evaluate({ number, title, body, labels, authorAssociation, milestoneTitle = null }) {
+export function evaluate({
+  number,
+  title,
+  body,
+  labels,
+  authorAssociation,
+  milestoneTitle = null,
+  openMilestones = null,
+  openBlockers = [],
+  adoptedByMaintainer = false,
+}) {
   const labelSet = normalizeLabels(labels);
   const assoc = String(authorAssociation || "NONE").toUpperCase();
   const typeLabels = TYPE_LABELS.filter((t) => labelSet.has(t));
@@ -139,7 +149,7 @@ export function evaluate({ number, title, body, labels, authorAssociation, miles
   const milestoneTitleToSync =
     milestone && milestone !== milestoneTitle ? milestone : null;
 
-  if (!TRUSTED_ASSOCIATIONS.has(assoc)) {
+  if (!TRUSTED_ASSOCIATIONS.has(assoc) && !adoptedByMaintainer) {
     ensure("status:needs-spec");
     drop("status:ready");
     return {
@@ -151,7 +161,8 @@ export function evaluate({ number, title, body, labels, authorAssociation, miles
       labelsToRemove: remove,
       commentBody:
         `${MARKER}\n### ⛔ 未通过作者校验（\`status:needs-spec\`）\n\n` +
-        `仅仓库协作者提交的 Issue 可进入开发队列（当前关联：\`${assoc}\`）。`,
+        `仅仓库协作者提交或经维护者显式采纳的 Issue 可进入开发队列（当前关联：\`${assoc}\`）。` +
+        "维护者可在补充/确认规格后评论 `/adopt` 显式采纳本 Issue。",
     };
   }
 
@@ -237,6 +248,22 @@ export function evaluate({ number, title, body, labels, authorAssociation, miles
     };
   }
 
+  if (milestone && Array.isArray(openMilestones) && !openMilestones.includes(milestone)) {
+    ensure("status:needs-spec");
+    drop("status:ready");
+    return {
+      action: "invalid-milestone",
+      worktreeId,
+      milestoneTitleToSync: null,
+      missing: [`开放状态的里程碑（${milestone} 不存在或已关闭）`],
+      labelsToAdd: add,
+      labelsToRemove: remove,
+      commentBody:
+        `${MARKER}\n### ❌ 里程碑不可用（\`status:needs-spec\`）\n\n` +
+        `目标里程碑 \`${milestone}\` 在 GitHub 处于未创建或已关闭状态，请确认或改挂当前开放里程碑。`,
+    };
+  }
+
   const missing = missingSections(sections, SECTION_SPECS[kind] || SECTION_SPECS["type:task"]);
   if (missing.length > 0) {
     ensure("status:needs-spec");
@@ -266,8 +293,40 @@ export function evaluate({ number, title, body, labels, authorAssociation, miles
       commentBody:
         `${MARKER}\n### ⏸ 规格完整，等待项目负责人确认（\`#${number}\`）\n\n` +
         (kind === "type:adr"
-          ? `涉及受保护文件或架构变更，请 \`@janssenkm\` 确认后推进；后续归档至连续 \`docs/adr/ADR-<序号>-<slug>.md\`，对应 PR 须添加 \`approved:protected\` 标签。`
+          ? `涉及受保护文件或架构变更，请 \`@janssenkm\` 确认后推进；后续归档至连续 \`docs/adr/ADR-<序号>-<slug>.md\`，对应 PR 须添加 \`approved:protected\` 标签与 \`APPROVE-HEAD\` 确认。`
           : "里程碑验收汇总完整，请 `@janssenkm` 实机体验确认后关闭本单并开启下一里程碑。"),
+    };
+  }
+
+  const blockerList = Array.isArray(openBlockers) ? openBlockers.filter(Boolean) : [];
+  if (blockerList.length > 0) {
+    ensure("status:blocked");
+    drop("status:ready");
+    return {
+      action: "blocked",
+      worktreeId,
+      milestoneTitleToSync,
+      missing: [],
+      labelsToAdd: add,
+      labelsToRemove: remove,
+      commentBody:
+        `${MARKER}\n### ⏸ 前置依赖未解除（\`status:blocked\` · \`#${number}\`）\n\n` +
+        `存在未关闭的前置阻塞 Issue：${blockerList.map((b) => `\`#${b}\``).join("、")}。全部关闭前不得领取开工。`,
+    };
+  }
+
+  if (labelSet.has("status:blocked")) {
+    drop("status:ready");
+    return {
+      action: "blocked",
+      worktreeId,
+      milestoneTitleToSync,
+      missing: [],
+      labelsToAdd: add,
+      labelsToRemove: remove,
+      commentBody:
+        `${MARKER}\n### ⏸ 任务当前处于阻塞状态（\`status:blocked\` · \`#${number}\`）\n\n` +
+        "已保留 `status:blocked` 并保持与 `status:ready` 互斥；解除阻塞后请移除 `status:blocked` 标签以重新进入 `status:ready`。",
     };
   }
 
@@ -325,7 +384,7 @@ export async function apply(github, owner, repo, issueNumber, result) {
     const { data: milestones } = await github.rest.issues.listMilestones({
       owner,
       repo,
-      state: "all",
+      state: "open",
       per_page: 50,
     });
     const matched = (milestones || []).find((m) => m.title === result.milestoneTitleToSync);

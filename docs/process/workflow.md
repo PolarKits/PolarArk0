@@ -50,16 +50,16 @@
 
 ## 三、日常 Issue 驱动闭环
 
-1. **建单与规格校验**：按 `.github/ISSUE_TEMPLATE/` 创建 GitHub Issue；`.github/workflows/issue-guard.yml` 自动校验必填段落与标题规范、同步原生 Milestone，通过后自动打上 `status:ready` 标签。
+1. **建单与规格校验**：按 `.github/ISSUE_TEMPLATE/` 创建 GitHub Issue；`.github/workflows/issue-guard.yml` 自动校验必填段落、标题规范、`open` 里程碑与原生 `blocked_by` 依赖互斥，通过后自动打上 `status:ready` 标签。外部贡献者提交的 Issue 须经维护者在核对/补全规格后评论 `/adopt` 显式采纳，方可进入 `status:ready`。
 2. **优先消化反馈**：领取任何新任务前，先执行 `gh issue list --label type:feedback --state open`，优先消化挂起的 `type:feedback` Issue；不强行粗暴中断已进入收尾的分支。
 3. **隔离开发与本地门禁**：
    - 运行 `bash scripts/new-worktree.sh issue-<n>` 创建隔离工作区与 `.scratch/issues/<n>/`；
    - 提交前自动执行 `.githooks/pre-commit`（路径白名单、禁止依赖、零占位符扫描、`rustfmt`、`clippy -D warnings`、`cargo test`、Node 测试）与 `.githooks/commit-msg`（硬禁 `Claude`/`Anthropic` 署名、强制 `janssenkm` 使用 `@users.noreply.github.com` 隐私邮箱）。
 4. **PR、CI 与分级合并**：
-   - 提交 PR，正文按 `.github/PULL_REQUEST_TEMPLATE.md` 填写 `Closes #<n>` 与 `bash scripts/verify-gate.sh` 真实输出；
-   - 第三方 GitHub Actions 尽量固定完整 40 位 Commit SHA，普通 PR 在低权限 runner 上运行且不暴露发布/商店签名凭据；
+   - 提交 PR，正文按 `.github/PULL_REQUEST_TEMPLATE.md` 填写未加反引号的 `Closes #<n>` 与 `bash scripts/verify-gate.sh` 真实输出；
+   - 第三方 GitHub Actions 尽量固定完整 40 位 Commit SHA，普通 PR 与外部 Fork PR 均在低权限 runner 上运行且不暴露发布/商店签名凭据（外部贡献规范见 `.github/CONTRIBUTING.md` 与 `.github/SECURITY.md`）；
    - **常规任务 / Bug PR**：等待 GitHub CI（`CI & Commit Guard`、`MSRV 1.100.1`、`RustSec Audit`）全绿 + 跨模型独立只读审查绑定当前 HEAD SHA 输出结构化 `PASS` → 采用 Squash Merge 合入 `main` 并清理临时 worktree 与 `.scratch/issues/<n>/`。
-   - **高风险路径 PR**（`.github/CODEOWNERS` 与路径策略标记的加密、Vault 格式、治理/CI、签名、M7 修复执行、新页面/UI 基线变更）：在 CI 与跨模型审查通过后，还必须由 `@janssenkm` 针对当前 HEAD SHA 确认放行（修改受保护路径须添加 `approved:protected` 标签）方可合入。
+   - **受保护与高风险路径 PR**（`.github/CODEOWNERS` 与 `scripts/lib/path_policy.py` 标记的受保护治理/CI 文件，以及 `crates/core-crypto/`、`crates/core-vault/`、`baselines/`、`plugins/` 等高风险路径，或新页面/UI 基线变更）：在 CI 与跨模型审查通过后，必须由 `@janssenkm` 在 PR 评论或 Review 中给出绑定当前 40 位 HEAD SHA 的 `APPROVE-HEAD: <40-char-sha>` 指令（修改受保护路径还须同时添加 `approved:protected` 标签并关联 `ADR-<n>`），否则 `scripts/check-pr-approval.py` 阻断；任何新提交使旧 `APPROVE-HEAD` 自动失效。
 
 ---
 
