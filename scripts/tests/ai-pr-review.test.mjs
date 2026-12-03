@@ -225,7 +225,10 @@ assert "finish_reason='length'" in buf.getvalue()
 assert "has_reasoning=True" in buf.getvalue()
 print("PY_HELPERS_OK")
 `;
-    const res = spawnSync("python3", ["-c", pyCode], { encoding: "utf8" });
+    const res = spawnSync("python3", ["-B", "-c", pyCode], {
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+      encoding: "utf8",
+    });
     assert.equal(res.status, 0, res.stderr);
     assert.match(res.stdout, /PY_HELPERS_OK/);
   });
