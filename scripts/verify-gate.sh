@@ -2,7 +2,10 @@
 set -euo pipefail
 
 # Locate Rust and Node/pnpm toolchains in non-interactive shells.
-NVM_BIN="$(ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | tail -n1 || true)"
+NVM_BIN=""
+for _nvm_dir in "$HOME"/.nvm/versions/node/*/bin; do
+  [ -d "$_nvm_dir" ] && NVM_BIN="$_nvm_dir"
+done
 export PATH="$HOME/.cargo/bin:${NVM_BIN:+$NVM_BIN:}$HOME/.local/share/pnpm:$HOME/.local/bin:$PATH"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

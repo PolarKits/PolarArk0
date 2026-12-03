@@ -3,12 +3,13 @@
 
 Supports:
 - Live mode (--repo owner/name --pr-number N --head-sha <40-hex>):
-  Fetches PR metadata and unified diff via GitHub REST API, sends filtered diff
-  and AGENTS.md policy to StepFun's OpenAI-compatible chat completions endpoint,
+  Fetches PR metadata and unified diff via GitHub REST API, applies local
+  sensitive-data redaction before external dispatch, sends filtered diff and
+  AGENTS.md policy to StepFun's OpenAI-compatible chat completions endpoint,
   and upserts a sticky PR comment starting with `<!-- polarark-ai-review -->`.
   If STEPFUN_API_KEY is unset/empty, logs a SKIP notice and exits 0.
 - Offline dry-run mode (--diff-file ... --mock-response-file ... --head-sha ...):
-  Exercises filtering, truncation, parsing, and comment formatting without network.
+  Exercises filtering, redaction, truncation, parsing, and comment formatting without network.
 """
 
 import argparse
@@ -25,12 +26,90 @@ sys.dont_write_bytecode = True
 MARKER = "<!-- polarark-ai-review -->"
 DEFAULT_BASE_URL = "https://api.stepfun.ai/step_plan/v1"
 DEFAULT_MODEL = "step-5-preview"
+DEFAULT_MAX_TOKENS = 16384
 MAX_DIFF_CHARS = 120_000
 SKIP_DIFF_FILES = {"Cargo.lock", "pnpm-lock.yaml", "package-lock.json", "yarn.lock"}
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
 DIFF_HEADER_RE = re.compile(r"^diff --git a/(.+?) b/(.+)$", re.MULTILINE)
 FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
+
+PEM_KEY_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
+)
+GITHUB_TOKEN_RE = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b")
+AWS_KEY_RE = re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")
+SK_KEY_RE = re.compile(r"\bsk-(?:proj-|live-|test-|ant-)?[A-Za-z0-9_-]{20,}\b")
+GOOGLE_KEY_RE = re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")
+SLACK_TOKEN_RE = re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b")
+JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
+AUTH_HEADER_RE = re.compile(
+    r"(?i)(\bAuthorization\s*:\s*(?:Bearer|Basic|Token)\s+)(?!\[REDACTED:)([^\s\"'`]+)"
+)
+URI_PASSWORD_RE = re.compile(
+    r"([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)(?!\[REDACTED:)([^/\s@]+)(@)"
+)
+GENERIC_SECRET_RE = re.compile(
+    r"(?i)(\b[A-Z0-9_]*?(?:API_KEY|SECRET_KEY|ACCESS_TOKEN|AUTH_TOKEN|CLIENT_SECRET|PASSWORD|PASSWD)[\"']?\s*[:=]\s*[\"']?)([^\"'\s\r\n,;}]{16,})([\"']?)"
+)
+EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
+PLACEHOLDER_HINTS = ("example", "dummy", "placeholder", "redacted", "changeme", "your_", "xxxx", "****")
+PRESERVED_EMAIL_DOMAINS = {"users.noreply.github.com", "example.com", "example.org", "example.net"}
+
+
+def redact_sensitive_text(text: str) -> tuple[str, int]:
+    """Redact credentials, tokens, private keys, URI passwords, and personal emails locally."""
+    if not text:
+        return text, 0
+
+    total = 0
+    result = text
+
+    for pattern, token in (
+        (PEM_KEY_RE, "[REDACTED:PRIVATE_KEY]"),
+        (GITHUB_TOKEN_RE, "[REDACTED:GITHUB_TOKEN]"),
+        (AWS_KEY_RE, "[REDACTED:AWS_KEY]"),
+        (SK_KEY_RE, "[REDACTED:API_KEY]"),
+        (GOOGLE_KEY_RE, "[REDACTED:GOOGLE_API_KEY]"),
+        (SLACK_TOKEN_RE, "[REDACTED:SLACK_TOKEN]"),
+        (JWT_RE, "[REDACTED:JWT]"),
+    ):
+        result, count = pattern.subn(token, result)
+        total += count
+
+    result, count = AUTH_HEADER_RE.subn(r"\1[REDACTED:AUTH_HEADER]", result)
+    total += count
+
+    result, count = URI_PASSWORD_RE.subn(r"\1[REDACTED:URI_PASSWORD]\3", result)
+    total += count
+
+    def _redact_generic(match: re.Match[str]) -> str:
+        nonlocal total
+        val = match.group(2)
+        lowered = val.lower()
+        if (
+            val.startswith("[REDACTED:")
+            or val.startswith("${{")
+            or "os.environ" in val
+            or SHA_RE.fullmatch(val)
+            or any(hint in lowered for hint in PLACEHOLDER_HINTS)
+        ):
+            return match.group(0)
+        total += 1
+        return f"{match.group(1)}[REDACTED:SECRET]{match.group(3)}"
+
+    result = GENERIC_SECRET_RE.sub(_redact_generic, result)
+
+    def _redact_email(match: re.Match[str]) -> str:
+        nonlocal total
+        domain = match.group(1).lower()
+        if domain in PRESERVED_EMAIL_DOMAINS or domain.endswith(".users.noreply.github.com"):
+            return match.group(0)
+        total += 1
+        return "[REDACTED:EMAIL]"
+
+    result = EMAIL_RE.sub(_redact_email, result)
+    return result, total
 
 
 def filter_and_truncate_diff(
@@ -129,6 +208,7 @@ def format_review_comment(
     review: dict,
     skipped_files: list[str],
     truncated: bool,
+    redacted_count: int = 0,
 ) -> str:
     """Render sticky PR review Markdown bound to the exact 40-char HEAD SHA."""
     verdict = review.get("verdict", "COMMENT")
@@ -167,6 +247,8 @@ def format_review_comment(
     notes: list[str] = []
     if skipped_files:
         notes.append(f"已跳过锁文件/二进制差异：{', '.join(f'`{p}`' for p in skipped_files)}")
+    if redacted_count > 0:
+        notes.append(f"发送审查前已本地脱敏 {redacted_count} 处疑似敏感凭据/邮箱。")
     if truncated:
         notes.append(f"Diff 超过 `{MAX_DIFF_CHARS}` 字符上限，已按字符上限截断。")
     if notes:
@@ -246,6 +328,46 @@ def _upsert_sticky_comment(api_base: str, pr_number: int, token: str | None, bod
         )
 
 
+def resolve_max_tokens(raw_env: str | None) -> int:
+    """Resolve max_tokens budget from env, clamped to [1024, 65536]."""
+    if raw_env is None or not raw_env.strip():
+        return DEFAULT_MAX_TOKENS
+    try:
+        parsed = int(raw_env.strip())
+    except ValueError:
+        return DEFAULT_MAX_TOKENS
+    if 1024 <= parsed <= 65536:
+        return parsed
+    return DEFAULT_MAX_TOKENS
+
+
+def extract_model_content(data: dict) -> str:
+    """Extract chat completion text, diagnosing empty reasoning-exhausted responses."""
+    choices = data.get("choices") or []
+    if not choices or not isinstance(choices[0], dict):
+        raw_preview = json.dumps(data, ensure_ascii=False)[:500]
+        raise RuntimeError(f"Unexpected chat completions response: {raw_preview}")
+
+    choice = choices[0]
+    message = choice.get("message") or {}
+    content = str(message.get("content") or "").strip()
+    if content:
+        return content
+
+    finish_reason = str(choice.get("finish_reason") or "")
+    reasoning = str(message.get("reasoning_content") or message.get("reasoning") or "").strip()
+    usage = data.get("usage")
+    usage_str = json.dumps(usage, ensure_ascii=False) if isinstance(usage, dict) else "{}"
+    print(
+        f"WARN: empty model content (finish_reason={finish_reason!r}, "
+        f"has_reasoning={bool(reasoning)}, usage={usage_str})",
+        file=sys.stderr,
+    )
+    if finish_reason == "length":
+        return "模型在思考阶段耗尽 max_tokens 预算（finish_reason=length），未生成正文；可调高 AI_REVIEW_MAX_TOKENS 或拆分较小 PR Diff。"
+    return ""
+
+
 def _call_stepfun(
     *,
     base_url: str,
@@ -282,7 +404,7 @@ def _call_stepfun(
         {
             "model": model,
             "temperature": 0.1,
-            "max_tokens": 4096,
+            "max_tokens": resolve_max_tokens(os.environ.get("AI_REVIEW_MAX_TOKENS")),
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -300,14 +422,10 @@ def _call_stepfun(
             "User-Agent": "polarark-ai-review",
         },
         payload=payload,
-        timeout=120,
+        timeout=240,
     )
     data = json.loads(raw)
-    choices = data.get("choices") or []
-    if not choices or not isinstance(choices[0], dict):
-        raise RuntimeError(f"Unexpected chat completions response: {raw[:500]}")
-    message = choices[0].get("message") or {}
-    return str(message.get("content") or "")
+    return extract_model_content(data)
 
 
 def main(argv: list[str]) -> int:
@@ -322,6 +440,11 @@ def main(argv: list[str]) -> int:
         help="Offline raw model response file",
     )
     parser.add_argument("--out-file", type=pathlib.Path, help="Optional output Markdown path")
+    parser.add_argument(
+        "--dump-redacted-diff",
+        type=pathlib.Path,
+        help="Optional path to write the redacted diff for inspection/testing",
+    )
     parser.add_argument("--max-diff-chars", type=int, default=MAX_DIFF_CHARS)
     args = parser.parse_args(argv)
 
@@ -338,6 +461,9 @@ def main(argv: list[str]) -> int:
         filtered_diff, skipped_files, truncated = filter_and_truncate_diff(
             raw_diff, max_chars=args.max_diff_chars
         )
+        redacted_diff, redacted_count = redact_sensitive_text(filtered_diff)
+        if args.dump_redacted_diff is not None:
+            args.dump_redacted_diff.write_text(redacted_diff, encoding="utf-8")
         review = parse_review_response(raw_model)
         rendered = format_review_comment(
             model=model,
@@ -345,6 +471,7 @@ def main(argv: list[str]) -> int:
             review=review,
             skipped_files=skipped_files,
             truncated=truncated,
+            redacted_count=redacted_count,
         )
         if args.out_file is not None:
             args.out_file.write_text(rendered, encoding="utf-8")
@@ -377,6 +504,7 @@ def main(argv: list[str]) -> int:
     filtered_diff, skipped_files, truncated = filter_and_truncate_diff(
         raw_diff, max_chars=args.max_diff_chars
     )
+    redacted_count = 0
     if not filtered_diff.strip():
         review = {
             "verdict": "PASS",
@@ -384,6 +512,12 @@ def main(argv: list[str]) -> int:
             "findings": [],
         }
     else:
+        redacted_title, title_count = redact_sensitive_text(str(pr_meta.get("title") or ""))
+        redacted_body, body_count = redact_sensitive_text(str(pr_meta.get("body") or ""))
+        redacted_diff, diff_count = redact_sensitive_text(filtered_diff)
+        redacted_count = title_count + body_count + diff_count
+        if args.dump_redacted_diff is not None:
+            args.dump_redacted_diff.write_text(redacted_diff, encoding="utf-8")
         agents_path = pathlib.Path("AGENTS.md")
         agents_md = (
             agents_path.read_text(encoding="utf-8", errors="replace")
@@ -394,11 +528,11 @@ def main(argv: list[str]) -> int:
             base_url=base_url,
             api_key=api_key,
             model=model,
-            pr_title=str(pr_meta.get("title") or ""),
-            pr_body=str(pr_meta.get("body") or ""),
+            pr_title=redacted_title,
+            pr_body=redacted_body,
             head_sha=args.head_sha,
             agents_md=agents_md,
-            filtered_diff=filtered_diff,
+            filtered_diff=redacted_diff,
         )
         review = parse_review_response(raw_model)
 
@@ -408,6 +542,7 @@ def main(argv: list[str]) -> int:
         review=review,
         skipped_files=skipped_files,
         truncated=truncated,
+        redacted_count=redacted_count,
     )
     if args.out_file is not None:
         args.out_file.write_text(rendered, encoding="utf-8")

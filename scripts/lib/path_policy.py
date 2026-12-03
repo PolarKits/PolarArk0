@@ -36,6 +36,11 @@ PROTECTED_EXACT = {
     "rustfmt.toml",
     ".rustfmt.toml",
     "deny.toml",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "package.json",
+    "pnpm-workspace.yaml",
     "docs/milestones/roadmap.md",
 }
 PROTECTED_REGEXES = [

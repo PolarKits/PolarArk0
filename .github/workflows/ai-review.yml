@@ -7,23 +7,23 @@ on:
   issue_comment:
     types: [created]
 
-concurrency:
-  group: ai-review-${{ github.event.pull_request.number || github.event.issue.number }}
-  cancel-in-progress: true
-
 permissions:
   contents: read
 
 jobs:
   step5-review:
     name: AI Code Review (Step-5-preview)
+    concurrency:
+      group: ai-review-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
     if: >-
       (github.event_name == 'pull_request' &&
        github.event.pull_request.head.repo.full_name == github.repository) ||
       (github.event_name == 'issue_comment' &&
        github.event.issue.pull_request &&
        contains(github.event.comment.body, '/ai-review') &&
-       github.event.comment.author_association == 'OWNER' &&
+       (github.event.comment.author_association == 'OWNER' ||
+        github.event.comment.author_association == 'MEMBER') &&
        github.event.comment.user.login == 'janssenkm')
     runs-on: ubuntu-latest
     timeout-minutes: 10

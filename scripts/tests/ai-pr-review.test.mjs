@@ -14,6 +14,7 @@ function runOffline({ diffText, mockResponse, maxDiffChars = 120000 }) {
     const diffPath = path.join(tmpDir, "pr.diff");
     const respPath = path.join(tmpDir, "response.txt");
     const outPath = path.join(tmpDir, "comment.md");
+    const redactedDiffPath = path.join(tmpDir, "redacted.diff");
     fs.writeFileSync(diffPath, diffText, "utf8");
     fs.writeFileSync(respPath, mockResponse, "utf8");
     const res = spawnSync(
@@ -28,13 +29,18 @@ function runOffline({ diffText, mockResponse, maxDiffChars = 120000 }) {
         respPath,
         "--out-file",
         outPath,
+        "--dump-redacted-diff",
+        redactedDiffPath,
         "--max-diff-chars",
         String(maxDiffChars),
       ],
       { encoding: "utf8" }
     );
     const rendered = fs.existsSync(outPath) ? fs.readFileSync(outPath, "utf8") : "";
-    return { res, rendered };
+    const redactedDiff = fs.existsSync(redactedDiffPath)
+      ? fs.readFileSync(redactedDiffPath, "utf8")
+      : "";
+    return { res, rendered, redactedDiff };
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -72,6 +78,66 @@ describe("ai-pr-review", () => {
     assert.match(rendered, /`Cargo\.lock`/);
     assert.match(rendered, /`assets\/icon\.png`/);
     assert.match(rendered, /`PASS`/);
+  });
+
+  it("redacts sensitive credentials and personal emails while preserving safe tokens", () => {
+    const fakePem = [
+      "-----BEGIN OPENSSH PRIVATE KEY-----",
+      "b3BlbnNzaC1rZXktdjEAAAAABG5vbmU=",
+      "-----END OPENSSH PRIVATE KEY-----",
+    ].join("\n");
+    const fakeGh = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2";
+    const fakeSk = "sk-proj-" + "AbCdEfGhIjKlMnOpQrStUvWx1234";
+    const fakeJwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+    const diffText = [
+      "diff --git a/config/sample.txt b/config/sample.txt",
+      `+${fakePem}`,
+      `+GH=${fakeGh}`,
+      `+OPENAI=${fakeSk}`,
+      `+URL=postgres://admin:SuperSecretPass123@db.internal:5432/prod`,
+      `+Authorization: Bearer topSecretBearerValue12345`,
+      `+JWT=${fakeJwt}`,
+      `+CUSTOM_API_KEY="myActualVeryLongSecretValue987654"`,
+      `+"password": "MyActualLongSecretValue987654",`,
+      `+'api_key': 'MyActualLongSecretValue112233'`,
+      `+{"client_secret": "MyActualLongSecretValue445566"}`,
+      `+CONTACT=maintainer.private@company.org`,
+      `+SAFE_NOREPLY=230954673+janssenkm@users.noreply.github.com`,
+      `+SAFE_EXAMPLE=dev@example.com`,
+      `+SAFE_COMMIT_PASSWORD=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`,
+      `+SAFE_REF=\${{secrets.STEPFUN_API_KEY}}`,
+    ].join("\n");
+
+    const { res, rendered, redactedDiff } = runOffline({
+      diffText,
+      mockResponse: JSON.stringify({ verdict: "PASS", summary: "脱敏测试通过", findings: [] }),
+    });
+    assert.equal(res.status, 0);
+    assert.match(redactedDiff, /\[REDACTED:PRIVATE_KEY\]/);
+    assert.match(redactedDiff, /\[REDACTED:GITHUB_TOKEN\]/);
+    assert.match(redactedDiff, /\[REDACTED:API_KEY\]/);
+    assert.match(redactedDiff, /postgres:\/\/admin:\[REDACTED:URI_PASSWORD\]@db\.internal:5432\/prod/);
+    assert.match(redactedDiff, /Authorization: Bearer \[REDACTED:AUTH_HEADER\]/);
+    assert.match(redactedDiff, /\[REDACTED:JWT\]/);
+    assert.match(redactedDiff, /CUSTOM_API_KEY="\[REDACTED:SECRET\]"/);
+    assert.match(redactedDiff, /"password": "\[REDACTED:SECRET\]",/);
+    assert.match(redactedDiff, /'api_key': '\[REDACTED:SECRET\]'/);
+    assert.match(redactedDiff, /\{"client_secret": "\[REDACTED:SECRET\]"\}/);
+    assert.match(redactedDiff, /CONTACT=\[REDACTED:EMAIL\]/);
+
+    assert.doesNotMatch(redactedDiff, /SuperSecretPass123/);
+    assert.doesNotMatch(redactedDiff, /topSecretBearerValue12345/);
+    assert.doesNotMatch(redactedDiff, /myActualVeryLongSecretValue987654/);
+    assert.doesNotMatch(redactedDiff, /MyActualLongSecretValue987654/);
+    assert.doesNotMatch(redactedDiff, /MyActualLongSecretValue112233/);
+    assert.doesNotMatch(redactedDiff, /MyActualLongSecretValue445566/);
+    assert.doesNotMatch(redactedDiff, /maintainer\.private@company\.org/);
+
+    assert.match(redactedDiff, /230954673\+janssenkm@users\.noreply\.github\.com/);
+    assert.match(redactedDiff, /dev@example\.com/);
+    assert.match(redactedDiff, /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/);
+    assert.match(redactedDiff, /\$\{\{secrets\.STEPFUN_API_KEY\}\}/);
+    assert.match(rendered, /本地脱敏 \d+ 处/);
   });
 
   it("truncates oversized diff cleanly and notes truncation in comment", () => {
@@ -127,5 +193,43 @@ describe("ai-pr-review", () => {
     assert.equal(res.status, 0);
     assert.match(rendered, /`COMMENT`/);
     assert.match(rendered, /整体逻辑清晰，暂无明显安全问题。/);
+  });
+
+  it("resolves max_tokens safely and diagnoses reasoning-exhausted empty content", () => {
+    const pyCode = `
+import importlib.util, io, contextlib, json
+spec = importlib.util.spec_from_file_location("ai_pr_review", ${JSON.stringify(SCRIPT)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+assert mod.resolve_max_tokens(None) == 16384
+assert mod.resolve_max_tokens("8192") == 8192
+assert mod.resolve_max_tokens("512") == 16384
+assert mod.resolve_max_tokens("999999") == 16384
+assert mod.resolve_max_tokens("invalid") == 16384
+
+assert mod.extract_model_content({"choices": [{"finish_reason": "stop", "message": {"content": "ok"}}]}) == "ok"
+
+buf = io.StringIO()
+with contextlib.redirect_stderr(buf):
+    diag = mod.extract_model_content({
+        "choices": [{
+            "finish_reason": "length",
+            "message": {"content": "", "reasoning_content": "thinking..."}
+        }],
+        "usage": {"completion_tokens": 4096}
+    })
+assert "finish_reason=length" in diag
+assert "AI_REVIEW_MAX_TOKENS" in diag
+assert "finish_reason='length'" in buf.getvalue()
+assert "has_reasoning=True" in buf.getvalue()
+print("PY_HELPERS_OK")
+`;
+    const res = spawnSync("python3", ["-B", "-c", pyCode], {
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /PY_HELPERS_OK/);
   });
 });

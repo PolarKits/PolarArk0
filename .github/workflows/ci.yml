@@ -5,7 +5,11 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -19,6 +23,7 @@ jobs:
   hygiene-and-rust-gate:
     name: CI & Commit Guard
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -77,7 +82,8 @@ jobs:
             | python3 scripts/check-pr-approval.py \
                 --repo "${{ github.repository }}" \
                 --pr-number "${{ github.event.pull_request.number }}" \
-                --head-sha "${{ github.event.pull_request.head.sha }}"
+                --head-sha "${{ github.event.pull_request.head.sha }}" \
+                --repo-root .
 
       - name: Run PolarArk Verification Gate
         env:
@@ -89,6 +95,7 @@ jobs:
   msrv:
     name: MSRV 1.100.1
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
