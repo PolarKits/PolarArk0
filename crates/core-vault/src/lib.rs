@@ -1,12 +1,30 @@
-//! PolarArk in-memory asset hierarchy, inheritance and recovery model.
+//! PolarArk asset hierarchy, encrypted metadata storage and recovery model.
 //!
-//! This crate deliberately contains no persistence, network, driver or re-encryption code.
 //! `Graph::apply_parent_edges` is a local transaction helper, not a distributed
 //! merge primitive; cross-replica CRDT semantics are outside this crate's scope.
+//! `VaultStore` persists encrypted item revisions and maintains a rebuildable
+//! in-memory FTS5 index; replay anchors and team re-encryption are out of scope.
 
+mod frame;
 mod graph;
+mod graph_snapshot;
 mod inheritance;
 mod model;
+mod storage;
+
+pub use frame::{
+    AEAD_TAG_BYTES, EnvelopeFrame, EnvelopeFrameMetadata, FRAME_HEADER_BYTES, FRAME_MAGIC,
+    FRAME_VERSION, FrameError,
+};
+pub use graph_snapshot::{
+    GRAPH_SNAPSHOT_ITEM_ID, GRAPH_SNAPSHOT_ITEM_TYPE, GRAPH_SNAPSHOT_SCHEMA_VERSION, SnapshotError,
+};
+pub use storage::{
+    AppendedRevision, DEFAULT_MAX_PLAINTEXT_BYTES, DecryptedRevision, INITIAL_VK_VERSION,
+    MAX_REBUILD_BATCH_ITEMS, MAX_REBUILD_BATCH_PLAINTEXT_BYTES, NOTE_ITEM_TYPE, RebuildCursor,
+    RebuildProgress, RevisionInput, SearchHit, StoreError, VAULT_DATABASE_NAME, VaultCredentials,
+    VaultResult, VaultStore,
+};
 
 pub use graph::{Error, Graph, Move, ParentEdgeUpdate};
 pub use inheritance::{EffectivePolicy, ResolvedField};
