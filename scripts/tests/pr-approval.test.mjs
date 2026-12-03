@@ -252,14 +252,35 @@ describe("check-pr-approval", () => {
     assert.match(res.stdout, /maintainer-posted marker/);
   });
 
-  it("accepts a complete AI cross-review marker in a maintainer PR review", () => {
-    const res = runCheck({
-      paths: ["crates/core-vault/src/storage.rs"],
-      prData: { title: "feat(vault): update storage", body: "Closes #11", labels: [] },
-      reviews: [{ user: { login: "janssenkm" }, body: crossReviewMarker() }],
-    });
-    assert.equal(res.status, 0);
-    assert.match(res.stdout, /AI cross-review PASS/);
+  it("accepts a complete AI cross-review marker in an eligible maintainer PR review", () => {
+    for (const state of ["APPROVED", "COMMENTED"]) {
+      const res = runCheck({
+        paths: ["crates/core-vault/src/storage.rs"],
+        prData: { title: "feat(vault): update storage", body: "Closes #11", labels: [] },
+        reviews: [
+          { user: { login: "janssenkm" }, body: crossReviewMarker(), state },
+        ],
+      });
+      assert.equal(res.status, 0, `${state} review must be accepted`);
+      assert.match(res.stdout, /AI cross-review PASS/);
+    }
+  });
+
+  it("rejects AI cross-review markers in ineligible or missing PR review states", () => {
+    for (const state of ["REQUEST_CHANGES", "DISMISSED", "PENDING", undefined]) {
+      const review = { user: { login: "janssenkm" }, body: crossReviewMarker() };
+      if (state !== undefined) {
+        review.state = state;
+      }
+      const res = runCheck({
+        paths: ["crates/core-vault/src/storage.rs"],
+        prData: { title: "feat(vault): update storage", body: "Closes #11", labels: [] },
+        reviews: [review],
+      });
+      assert.equal(res.status, 1, `${state ?? "missing"} review must be rejected`);
+      assert.match(res.stderr, /PR review state/);
+      assert.match(res.stderr, /expected APPROVED or COMMENTED/);
+    }
   });
 
   it("does not let an AI cross-review marker replace protected human approval", () => {

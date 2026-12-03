@@ -26,7 +26,7 @@
   ```
 
   - 标记只替代高风险路径的 `APPROVE-HEAD`，对受保护文件无效；
-  - 以下情况一律拒绝：缺少 HTML 标记、SHA 或任一字段，`Reviewers` 缺少 GptPlus 或 GLM 任一方、`P0-P1` 不是 `none`、发布者不是 `@janssenkm`、标记中的 SHA 与当前 HEAD 不一致（陈旧 SHA）；字段拆分布在多条评论中也拒绝；
+  - 以下情况一律拒绝：缺少 HTML 标记、SHA 或任一字段，`Reviewers` 缺少 GptPlus 或 GLM 任一方、`P0-P1` 不是 `none`、发布者不是 `@janssenkm`、标记中的 SHA 与当前 HEAD 不一致（陈旧 SHA）；字段拆分布在多条评论中也拒绝；若标记发布在 PR review 中，review 的 `state` 不是 `APPROVED` 或 `COMMENTED`（例如 `REQUEST_CHANGES`、`DISMISSED`、`PENDING`）时同样拒绝；
   - 门禁校验的是标记的发布账号、字段与 SHA，不校验 AI 审查过程本身，也无法区分账号背后是人工还是使用同一凭据的自动化进程。维护者须在核对双方 `PASS` 结论后再发布标记，审查结论保留在 PR 评论中备查。
 - **门禁架构调整**：
   - `.github/workflows/governance-guard.yml` 移除 `pull_request_target`，改为 `workflow_run`（监听 `PolarArk CI Gate`）+ `issue_comment` 两种触发；工作流只检出 `main` 上的可信脚本，绝不检出或执行 PR 代码。`workflow_run` 事件不携带 PR 编号，须通过 REST API 按触发运行的 HEAD SHA 定位目标为 `main` 的 PR 及其当前 HEAD，再向该 HEAD 写入 `polarark/governance-approval` Commit Status；

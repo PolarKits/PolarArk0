@@ -31,7 +31,7 @@ Reviewers: GptPlus, GLM
 P0-P1: none
 ```
 
-缺少 HTML 标记、SHA 或任一字段，缺少 GptPlus 或 GLM 任一方，`P0-P1` 不为 `none`，发布者不是 `@janssenkm`，SHA 与当前 HEAD 不一致，或字段拆分布在多条评论中，门禁一律拒绝。门禁校验发布账号、字段与 SHA，不校验 AI 审查过程本身。
+缺少 HTML 标记、SHA 或任一字段，缺少 GptPlus 或 GLM 任一方，`P0-P1` 不为 `none`，发布者不是 `@janssenkm`，SHA 与当前 HEAD 不一致，或字段拆分布在多条评论中，门禁一律拒绝；若标记发布在 PR review 中，review 的 `state` 不是 `APPROVED` 或 `COMMENTED`（例如 `REQUEST_CHANGES`、`DISMISSED`、`PENDING`）时同样拒绝。门禁校验发布账号、字段与 SHA，不校验 AI 审查过程本身。
 
 ---
 

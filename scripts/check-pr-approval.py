@@ -209,8 +209,14 @@ def _parse_cross_review_body(body: str) -> tuple[str | None, list[str]]:
     return sha, []
 
 
-def _extract_cross_reviews(entries: list[dict], maintainer: str) -> list[dict]:
-    """Collect AI cross-review marker candidates posted by the maintainer."""
+def _extract_cross_reviews(
+    entries: list[dict], maintainer: str, *, require_review_state: bool = False
+) -> list[dict]:
+    """Collect AI cross-review marker candidates posted by the maintainer.
+
+    PR reviews must be in an eligible state; issue comments have no review state and
+    are unaffected by that filter.
+    """
     records: list[dict] = []
     target_login = maintainer.lower()
     for item in entries:
@@ -221,6 +227,16 @@ def _extract_cross_reviews(entries: list[dict], maintainer: str) -> list[dict]:
         sha, errors = _parse_cross_review_body(body)
         if sha is None and not errors:
             continue
+        if require_review_state:
+            state = str((item or {}).get("state") or "").upper()
+            if state not in {"APPROVED", "COMMENTED"}:
+                display_state = state or "missing"
+                errors = [
+                    f"PR review state {display_state!r} is not eligible; "
+                    "expected APPROVED or COMMENTED"
+                ] + errors
+                records.append({"sha": None, "errors": errors})
+                continue
         records.append({"sha": sha, "errors": errors})
     return records
 
@@ -271,7 +287,7 @@ def evaluate_approval(
     )
     sha_ok = head_sha.lower() in approved_shas
     cross_review_records = _extract_cross_reviews(comments, maintainer) + _extract_cross_reviews(
-        reviews, maintainer
+        reviews, maintainer, require_review_state=True
     )
     cross_review_shas = {
         record["sha"] for record in cross_review_records if record["sha"] is not None
