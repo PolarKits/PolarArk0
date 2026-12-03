@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import test from "node:test";
 
 import type { BridgeFrame, PageRequest } from "../src/generated/plugin-abi";
@@ -42,6 +43,15 @@ test("MockBridgeAdapter paginates a large columnar result set without overlap", 
         break;
       }
       assert.ok(columnar.next_continuation instanceof Uint8Array);
+      assert.equal(columnar.next_continuation.byteLength, 24);
+      await assert.rejects(
+        adapter.queryPage({
+          "stream-id": 7n,
+          "page-size": 5_000,
+          continuation: columnar.next_continuation,
+        }),
+        hasCode("INVALID_DATA"),
+      );
       request.continuation = columnar.next_continuation;
       pageNumber += 1;
     }
@@ -242,6 +252,60 @@ test("MockBridgeAdapter marks interrupted mobile writes as unknown and never rep
     assert.equal(clean["automatic-write-replay"], false);
   } finally {
     adapter.dispose();
+  }
+});
+
+test("MockBridgeAdapter abort removes tunnel snapshots and query cancellation is immediate", async () => {
+  const adapter = new MockBridgeAdapter({ tunnelDelayMs: 50 });
+  const controller = new AbortController();
+  try {
+    const connection = adapter.connectTunnel(
+      { "chain-id": "edge-two-hop" },
+      { signal: controller.signal },
+    );
+    await Promise.resolve();
+    controller.abort();
+    await assert.rejects(connection, hasCode("CANCELLED"));
+    assert.throws(
+      () => adapter.getTunnelState({ "chain-id": "edge-two-hop" }),
+      hasCode("INVALID_DATA"),
+    );
+
+    const queryController = new AbortController();
+    queryController.abort();
+    await assert.rejects(
+      adapter.queryPage(
+        { "stream-id": 1n, "page-size": 1, continuation: null },
+        { signal: queryController.signal },
+      ),
+      hasCode("CANCELLED"),
+    );
+  } finally {
+    adapter.dispose();
+  }
+});
+
+test("MockBridgeAdapter dispose cleans listeners for a paused terminal iterator", async () => {
+  const adapter = new MockBridgeAdapter({ tunnelDelayMs: 0 });
+  const controller = new AbortController();
+  const iterator = adapter.openTerminal(
+    {
+      "stream-id": 11n,
+      chunks: 10,
+      "chunk-bytes": 32,
+      "interval-ms": 0,
+    },
+    { signal: controller.signal },
+  )[Symbol.asyncIterator]();
+  try {
+    const first = await iterator.next();
+    assert.equal(first.done, false);
+    assert.equal(getEventListeners(controller.signal, "abort").length, 1);
+    adapter.dispose();
+    assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+  } finally {
+    adapter.dispose();
+    await iterator.return?.();
   }
 });
 

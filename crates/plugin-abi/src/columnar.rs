@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::bridge_dto::{GeometryKind, GeometryRef};
+use crate::bridge_dto::{GeometryKind, GeometryRef, StreamLimits};
 
 const MAGIC: &[u8; 4] = b"PKCP";
 pub const COLUMNAR_LAYOUT_VERSION: u16 = 1;
@@ -31,7 +32,9 @@ pub enum ColumnarError {
     WkbNotAllowed,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, ts_rs::TS)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ts_rs::TS,
+)]
 pub enum ColumnType {
     Null,
     Boolean,
@@ -120,15 +123,8 @@ impl Column {
                 .is_some_and(|actual| actual != value_type)
             {
                 return Err(ColumnarError::InvalidData(format!(
-                    "column `{name}` contains a value that does not match {value_type:?}"
+                    "column contains a value that does not match {value_type:?}"
                 )));
-            }
-            if let ColumnValue::Float64(value) = value
-                && !value.is_finite()
-            {
-                return Err(ColumnarError::InvalidData(
-                    "Float64 values must be finite".into(),
-                ));
             }
         }
         Ok(Self {
@@ -172,7 +168,7 @@ impl ColumnarPage {
             return Err(ColumnarError::LimitExceeded { limit: "max-cells" });
         }
         let mut names = BTreeSet::new();
-        for column in columns {
+        for (column_index, column) in columns.iter().enumerate() {
             if column.name.is_empty() || column.name.len() > MAX_COLUMN_NAME_BYTES {
                 return Err(ColumnarError::InvalidData(
                     "column name is empty or exceeds 256 bytes".into(),
@@ -180,8 +176,7 @@ impl ColumnarPage {
             }
             if column.values.len() != row_count as usize {
                 return Err(ColumnarError::InvalidData(format!(
-                    "column `{}` has {} values for {row_count} rows",
-                    column.name,
+                    "column at index {column_index} has {} values for {row_count} rows",
                     column.values.len()
                 )));
             }
@@ -191,22 +186,14 @@ impl ColumnarPage {
                     .is_some_and(|actual| actual != column.value_type)
                 {
                     return Err(ColumnarError::InvalidData(format!(
-                        "column `{}` contains a value that does not match {:?}",
-                        column.name, column.value_type
+                        "column at index {column_index} contains a value that does not match {:?}",
+                        column.value_type
                     )));
-                }
-                if let ColumnValue::Float64(value) = value
-                    && !value.is_finite()
-                {
-                    return Err(ColumnarError::InvalidData(
-                        "Float64 values must be finite".into(),
-                    ));
                 }
             }
             if !names.insert(column.name.clone()) {
                 return Err(ColumnarError::InvalidData(format!(
-                    "duplicate column name `{}`",
-                    column.name
+                    "duplicate column name at index {column_index}"
                 )));
             }
         }
@@ -297,6 +284,13 @@ impl ColumnarPage {
     }
 
     pub fn decode(input: &[u8]) -> Result<Self, ColumnarError> {
+        Self::decode_with_limits(input, None)
+    }
+
+    pub fn decode_with_limits(
+        input: &[u8],
+        limits: Option<&StreamLimits>,
+    ) -> Result<Self, ColumnarError> {
         if input.len() > MAX_COLUMAR_PAGE_BYTES {
             return Err(ColumnarError::LimitExceeded {
                 limit: "max-page-bytes",
@@ -305,7 +299,11 @@ impl ColumnarPage {
         if input.len() < MAGIC.len() {
             return Err(ColumnarError::InvalidMagic);
         }
-        let mut decoder = Decoder { input, offset: 0 };
+        let mut decoder = Decoder {
+            input,
+            offset: 0,
+            limits,
+        };
         if decoder.take(MAGIC.len())? != MAGIC {
             return Err(ColumnarError::InvalidMagic);
         }
@@ -315,6 +313,16 @@ impl ColumnarPage {
         }
         let row_count = decoder.u32()?;
         let column_count = decoder.u32()? as usize;
+        if let Some(limits) = decoder.limits
+            && u64::from(row_count) > limits.max_rows
+        {
+            return Err(ColumnarError::LimitExceeded { limit: "max-rows" });
+        }
+        if let Some(limits) = decoder.limits
+            && u64::from(row_count) * column_count as u64 > limits.max_cells
+        {
+            return Err(ColumnarError::LimitExceeded { limit: "max-cells" });
+        }
         if row_count > MAX_ROWS {
             return Err(ColumnarError::LimitExceeded { limit: "max-rows" });
         }
@@ -329,7 +337,7 @@ impl ColumnarPage {
 
         let mut columns = Vec::with_capacity(column_count);
         let mut names = BTreeSet::new();
-        for _ in 0..column_count {
+        for column_index in 0..column_count {
             let name_len = decoder.u32()? as usize;
             if name_len == 0 || name_len > MAX_COLUMN_NAME_BYTES {
                 return Err(ColumnarError::InvalidData(
@@ -341,7 +349,7 @@ impl ColumnarPage {
                 .to_owned();
             if !names.insert(name.clone()) {
                 return Err(ColumnarError::InvalidData(format!(
-                    "duplicate column name `{name}`"
+                    "duplicate column name at index {column_index}"
                 )));
             }
             let value_type = ColumnType::from_tag(decoder.u8()?)?;
@@ -524,6 +532,14 @@ fn decode_geometry_summary(decoder: &mut Decoder<'_>) -> Result<GeometryRef, Col
             )));
         }
     };
+    if let Some(limits) = decoder.limits
+        && let Some(vertices) = vertex_count
+        && u64::from(vertices) > u64::from(limits.max_geometry_vertices)
+    {
+        return Err(ColumnarError::LimitExceeded {
+            limit: "max-geometry-vertices",
+        });
+    }
     let geometry = GeometryRef {
         srid,
         kind,
@@ -570,6 +586,7 @@ fn geometry_kind_from_tag(tag: u8) -> Result<GeometryKind, ColumnarError> {
 struct Decoder<'a> {
     input: &'a [u8],
     offset: usize,
+    limits: Option<&'a StreamLimits>,
 }
 
 impl<'a> Decoder<'a> {
@@ -623,6 +640,13 @@ impl<'a> Decoder<'a> {
 
     fn bytes(&mut self, maximum: usize, label: &'static str) -> Result<&'a [u8], ColumnarError> {
         let length = self.u32()? as usize;
+        if let Some(limits) = self.limits
+            && length > limits.max_lob_bytes as usize
+        {
+            return Err(ColumnarError::LimitExceeded {
+                limit: "max-lob-bytes",
+            });
+        }
         if length > maximum {
             return Err(ColumnarError::LimitExceeded { limit: label });
         }

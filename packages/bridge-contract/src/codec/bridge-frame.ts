@@ -23,6 +23,7 @@ export const MAX_FRAME_CONTINUATION_BYTES = 16 * 1024;
 export const DEFAULT_MAX_IN_FLIGHT_BYTES = 8 * 1024 * 1024;
 export const DEFAULT_MAX_CHUNK_BYTES = 64 * 1024;
 export const DEFAULT_MAX_ROWS = 10_000;
+export const DEFAULT_MAX_CELLS = 1_000_000;
 export const DEFAULT_MAX_LOB_BYTES = 1024 * 1024;
 export const DEFAULT_MAX_GEOMETRY_VERTICES = 100_000;
 
@@ -34,6 +35,7 @@ export interface FrameCodecOptions {
   maxFrameBytes?: number;
   maxChunkBytes?: number;
   maxRows?: number;
+  maxCells?: number;
   maxLobBytes?: number;
   maxGeometryVertices?: number;
   signal?: AbortSignal;
@@ -43,6 +45,7 @@ interface ResolvedFrameCodecOptions {
   maxFrameBytes: number;
   maxChunkBytes: number;
   maxRows: number;
+  maxCells: number;
   maxLobBytes: number;
   maxGeometryVertices: number;
   signal: AbortSignal | undefined;
@@ -52,6 +55,7 @@ function resolveOptions(options: FrameCodecOptions): ResolvedFrameCodecOptions {
   const maxFrameBytes = options.maxFrameBytes ?? DEFAULT_MAX_IN_FLIGHT_BYTES;
   const maxChunkBytes = options.maxChunkBytes ?? DEFAULT_MAX_CHUNK_BYTES;
   const maxRows = options.maxRows ?? DEFAULT_MAX_ROWS;
+  const maxCells = options.maxCells ?? DEFAULT_MAX_CELLS;
   const maxLobBytes = options.maxLobBytes ?? DEFAULT_MAX_LOB_BYTES;
   const maxGeometryVertices =
     options.maxGeometryVertices ?? DEFAULT_MAX_GEOMETRY_VERTICES;
@@ -70,6 +74,9 @@ function resolveOptions(options: FrameCodecOptions): ResolvedFrameCodecOptions {
   if (!Number.isSafeInteger(maxRows) || maxRows <= 0) {
     throw new BridgeContractError("INVALID_DATA", "maxRows must be a positive integer");
   }
+  if (!Number.isSafeInteger(maxCells) || maxCells <= 0) {
+    throw new BridgeContractError("INVALID_DATA", "maxCells must be a positive integer");
+  }
   if (!Number.isSafeInteger(maxLobBytes) || maxLobBytes <= 0) {
     throw new BridgeContractError("INVALID_DATA", "maxLobBytes must be a positive integer");
   }
@@ -83,6 +90,7 @@ function resolveOptions(options: FrameCodecOptions): ResolvedFrameCodecOptions {
     maxFrameBytes,
     maxChunkBytes,
     maxRows,
+    maxCells,
     maxLobBytes,
     maxGeometryVertices,
     signal: options.signal,
@@ -133,6 +141,13 @@ function validateColumnarFrame(
     throw new BridgeContractError("LIMIT_EXCEEDED", "max-rows exceeded", {
       limit: "max-rows",
       observed: BigInt(frame.page.row_count),
+    });
+  }
+  const cells = frame.page.row_count * frame.page.columns.length;
+  if (!Number.isSafeInteger(cells) || cells > options.maxCells) {
+    throw new BridgeContractError("LIMIT_EXCEEDED", "max-cells exceeded", {
+      limit: "max-cells",
+      observed: BigInt(cells),
     });
   }
   const encoder = new TextEncoder();
@@ -271,8 +286,13 @@ function decodeColumnarPayload(
     });
   }
   const nextContinuation =
-    continuationLength === 0 ? null : reader.take(continuationLength).slice();
-  const page = decodeColumnarPage(reader.takeRest());
+    continuationLength === 0 ? null : Uint8Array.from(reader.take(continuationLength));
+  const page = decodeColumnarPage(reader.takeRest(), {
+    maxRows: options.maxRows,
+    maxCells: options.maxCells,
+    maxLobBytes: options.maxLobBytes,
+    maxGeometryVertices: options.maxGeometryVertices,
+  });
   const frame: ColumnarFrame = {
     sequence,
     end_of_stream: endOfStream,
@@ -287,12 +307,18 @@ function decodeBinaryPayload(payload: Uint8Array, options: ResolvedFrameCodecOpt
   const reader = new ByteReader(payload);
   const sequence = reader.readBigUint64();
   const endOfStream = reader.readFlag();
+  const payloadLength = reader.remaining;
+  if (payloadLength > options.maxChunkBytes) {
+    throw new BridgeContractError("LIMIT_EXCEEDED", "max-chunk-bytes exceeded", {
+      limit: "max-chunk-bytes",
+      observed: BigInt(payloadLength),
+    });
+  }
   const chunk: BinaryChunk = {
     sequence,
     end_of_stream: endOfStream,
-    payload: reader.takeRest().slice(),
+    payload: Uint8Array.from(reader.takeRest()),
   };
-  validateBinaryChunk(chunk, options);
   return chunk;
 }
 

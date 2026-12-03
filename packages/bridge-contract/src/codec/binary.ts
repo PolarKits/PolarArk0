@@ -48,12 +48,22 @@ export class ByteWriter {
   }
 
   writeBigUint64(value: bigint): void {
+    if (typeof value !== "bigint" || value < 0n || value > 0xffff_ffff_ffff_ffffn) {
+      throw new BridgeContractError("INVALID_DATA", "u64 value is out of range");
+    }
     this.ensure(8);
     this.view.setBigUint64(this.offset, value, true);
     this.offset += 8;
   }
 
   writeBigInt64(value: bigint): void {
+    if (
+      typeof value !== "bigint" ||
+      value < -0x8000_0000_0000_0000n ||
+      value > 0x7fff_ffff_ffff_ffffn
+    ) {
+      throw new BridgeContractError("INVALID_DATA", "i64 value is out of range");
+    }
     this.ensure(8);
     this.view.setBigInt64(this.offset, value, true);
     this.offset += 8;

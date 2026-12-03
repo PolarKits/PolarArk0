@@ -150,6 +150,7 @@ pub struct StreamLimits {
     pub max_in_flight_bytes: u64,
     pub max_chunk_bytes: u32,
     pub max_rows: u64,
+    pub max_cells: u64,
     pub max_lob_bytes: u32,
     pub max_geometry_vertices: u32,
 }
@@ -160,6 +161,7 @@ impl Default for StreamLimits {
             max_in_flight_bytes: 8 * 1024 * 1024,
             max_chunk_bytes: 64 * 1024,
             max_rows: 10_000,
+            max_cells: 1_000_000,
             max_lob_bytes: 1024 * 1024,
             max_geometry_vertices: 100_000,
         }
@@ -186,10 +188,14 @@ impl StreamLimits {
                 "cannot exceed max-in-flight-bytes",
             ));
         }
-        if self.max_rows == 0 || self.max_lob_bytes == 0 || self.max_geometry_vertices == 0 {
+        if self.max_rows == 0
+            || self.max_cells == 0
+            || self.max_lob_bytes == 0
+            || self.max_geometry_vertices == 0
+        {
             return Err(AbiError::invalid(
                 "stream-limits",
-                "row, LOB and geometry limits must be greater than zero",
+                "row, cell, LOB and geometry limits must be greater than zero",
             ));
         }
         Ok(())
@@ -197,6 +203,10 @@ impl StreamLimits {
 
     pub fn check_chunk(&self, bytes: usize, token: &CancellationToken) -> Result<(), AbiError> {
         token.check()?;
+        self.check_chunk_len(bytes)
+    }
+
+    pub fn check_chunk_len(&self, bytes: usize) -> Result<(), AbiError> {
         self.validate()?;
         if bytes > self.max_chunk_bytes as usize {
             return Err(AbiError::ResourceLimit {

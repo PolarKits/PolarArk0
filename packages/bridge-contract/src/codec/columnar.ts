@@ -20,7 +20,14 @@ export const MAX_VALUE_BYTES = 16 * 1024 * 1024;
 
 const HEADER_BYTES = 14;
 const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder("utf-8", { fatal: true });
+const textDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+export interface ColumnarDecodeLimits {
+  maxRows?: number;
+  maxCells?: number;
+  maxLobBytes?: number;
+  maxGeometryVertices?: number;
+}
 
 const columnTypeTags: Record<ColumnType, number> = {
   Null: 0,
@@ -118,9 +125,7 @@ function valueType(value: ColumnValue): ColumnType | null {
     return "Int64";
   }
   if ("Float64" in tagged) {
-    if (typeof tagged.Float64 !== "number" || !Number.isFinite(tagged.Float64)) {
-      invalid("Float64 value must be finite");
-    }
+    if (typeof tagged.Float64 !== "number") invalid("Float64 value must be a number");
     return "Float64";
   }
   if ("Utf8" in tagged) {
@@ -229,17 +234,17 @@ export function columnarEncodedLen(page: ColumnarPage): number {
 
   let length = HEADER_BYTES;
   const names = new Set<string>();
-  for (const column of page.columns) {
+  for (const [columnIndex, column] of page.columns.entries()) {
     if (typeof column.name !== "string") invalid("column name must be a string");
     const nameLength = textEncoder.encode(column.name).byteLength;
     if (nameLength === 0 || nameLength > MAX_COLUMN_NAME_BYTES) {
       invalid("column name is empty or exceeds 256 bytes");
     }
-    if (names.has(column.name)) invalid(`duplicate column name ${column.name}`);
+    if (names.has(column.name)) invalid(`duplicate column name at index ${columnIndex}`);
     names.add(column.name);
     if (!(column.value_type in columnTypeTags)) invalid("unknown column type");
     if (!Array.isArray(column.values) || column.values.length !== page.row_count) {
-      invalid(`column ${column.name} value count does not match row_count`);
+      invalid(`column at index ${columnIndex} value count does not match row_count`);
     }
     const bitmapLength = Math.ceil(page.row_count / 8);
     length = checkedAdd(length, 4);
@@ -250,7 +255,7 @@ export function columnarEncodedLen(page: ColumnarPage): number {
     for (const value of column.values) {
       const actualType = valueType(value);
       if (actualType !== null && actualType !== column.value_type) {
-        invalid(`column ${column.name} contains a value that does not match ${column.value_type}`);
+        invalid(`column at index ${columnIndex} contains a value that does not match ${column.value_type}`);
       }
       length = checkedAdd(length, valueLength(value));
     }
@@ -339,13 +344,22 @@ export function encodeColumnarPage(page: ColumnarPage): Uint8Array {
   return writer.finish();
 }
 
-function readBytes(reader: ByteReader, maximum: number, label: string): Uint8Array {
+function readBytes(
+  reader: ByteReader,
+  maximum: number,
+  label: string,
+  maxLobBytes: number | undefined,
+): Uint8Array {
   const length = reader.readUint32();
+  if (maxLobBytes !== undefined && length > maxLobBytes) limit("max-lob-bytes", length);
   if (length > maximum) limit(label, length);
   return reader.take(length);
 }
 
-function readGeometry(reader: ByteReader): GeometryRef {
+function readGeometry(
+  reader: ByteReader,
+  maxGeometryVertices: number | undefined,
+): GeometryRef {
   const kindTag = reader.readUint8();
   const kind = geometryKindsByTag[kindTag];
   if (kind === undefined) invalid(`unknown geometry kind tag ${kindTag}`);
@@ -383,6 +397,13 @@ function readGeometry(reader: ByteReader): GeometryRef {
     default:
       return invalid("invalid vertex-count option tag");
   }
+  if (
+    maxGeometryVertices !== undefined &&
+    vertexCount !== null &&
+    vertexCount > maxGeometryVertices
+  ) {
+    limit("max-geometry-vertices", vertexCount);
+  }
   const geometry: GeometryRef = {
     srid,
     kind,
@@ -394,7 +415,11 @@ function readGeometry(reader: ByteReader): GeometryRef {
   return geometry;
 }
 
-function readValue(reader: ByteReader, type: ColumnType): ColumnValue {
+function readValue(
+  reader: ByteReader,
+  type: ColumnType,
+  limits: ColumnarDecodeLimits,
+): ColumnValue {
   switch (type) {
     case "Null":
       return "Null";
@@ -406,13 +431,10 @@ function readValue(reader: ByteReader, type: ColumnType): ColumnValue {
     }
     case "Int64":
       return { Int64: reader.readBigInt64() };
-    case "Float64": {
-      const value = reader.readFloat64();
-      if (!Number.isFinite(value)) invalid("Float64 value must be finite");
-      return { Float64: value };
-    }
+    case "Float64":
+      return { Float64: reader.readFloat64() };
     case "Utf8": {
-      const bytes = readBytes(reader, MAX_VALUE_BYTES, "max-value-bytes");
+      const bytes = readBytes(reader, MAX_VALUE_BYTES, "max-value-bytes", limits.maxLobBytes);
       try {
         return { Utf8: textDecoder.decode(bytes) };
       } catch {
@@ -420,13 +442,20 @@ function readValue(reader: ByteReader, type: ColumnType): ColumnValue {
       }
     }
     case "Binary":
-      return { Binary: readBytes(reader, MAX_VALUE_BYTES, "max-value-bytes").slice() };
+      return {
+        Binary: Uint8Array.from(
+          readBytes(reader, MAX_VALUE_BYTES, "max-value-bytes", limits.maxLobBytes),
+        ),
+      };
     case "GeometrySummary":
-      return { GeometrySummary: readGeometry(reader) };
+      return { GeometrySummary: readGeometry(reader, limits.maxGeometryVertices) };
   }
 }
 
-export function decodeColumnarPage(input: Uint8Array): ColumnarPage {
+export function decodeColumnarPage(
+  input: Uint8Array,
+  limits: ColumnarDecodeLimits = {},
+): ColumnarPage {
   if (input.byteLength > MAX_COLUMNAR_PAGE_BYTES) limit("max-page-bytes", input.byteLength);
   if (input.byteLength < COLUMNAR_MAGIC.byteLength) {
     throw new BridgeContractError("INVALID_MAGIC", "invalid columnar page magic");
@@ -445,6 +474,13 @@ export function decodeColumnarPage(input: Uint8Array): ColumnarPage {
   }
   const rowCount = reader.readUint32();
   const columnCount = reader.readUint32();
+  if (limits.maxRows !== undefined && rowCount > limits.maxRows) limit("max-rows", rowCount);
+  if (
+    limits.maxCells !== undefined &&
+    rowCount * columnCount > limits.maxCells
+  ) {
+    limit("max-cells", rowCount * columnCount);
+  }
   if (rowCount > MAX_ROWS) limit("max-rows", rowCount);
   if (columnCount > MAX_COLUMNS) limit("max-columns", columnCount);
   const cells = rowCount * columnCount;
@@ -463,7 +499,7 @@ export function decodeColumnarPage(input: Uint8Array): ColumnarPage {
     } catch {
       return invalid("invalid UTF-8 column name");
     }
-    if (names.has(name)) invalid(`duplicate column name ${name}`);
+    if (names.has(name)) invalid(`duplicate column name at index ${columnIndex}`);
     names.add(name);
     const typeTag = reader.readUint8();
     const valueType = columnTypesByTag[typeTag];
@@ -477,7 +513,7 @@ export function decodeColumnarPage(input: Uint8Array): ColumnarPage {
     const values: ColumnValue[] = [];
     for (let row = 0; row < rowCount; row += 1) {
       const isNull = (bitmap[row >> 3]! & (1 << (row & 7))) !== 0;
-      values.push(isNull ? "Null" : readValue(reader, valueType));
+      values.push(isNull ? "Null" : readValue(reader, valueType, limits));
     }
     columns.push({ name, value_type: valueType, values });
   }

@@ -3,4 +3,4 @@
 /**
  * Hard bounds for one streaming bridge operation.
  */
-export type StreamLimits = { "max-in-flight-bytes": bigint, "max-chunk-bytes": number, "max-rows": bigint, "max-lob-bytes": number, "max-geometry-vertices": number, };
+export type StreamLimits = { "max-in-flight-bytes": bigint, "max-chunk-bytes": number, "max-rows": bigint, "max-cells": bigint, "max-lob-bytes": number, "max-geometry-vertices": number, };

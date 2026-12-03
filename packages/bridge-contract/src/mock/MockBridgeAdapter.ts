@@ -40,7 +40,7 @@ export interface MockBridgeAdapterOptions {
 }
 
 export interface BridgeAdapter {
-  queryPage(request: PageRequest): Promise<ArrayBuffer>;
+  queryPage(request: PageRequest, options?: TerminalStreamOptions): Promise<ArrayBuffer>;
   openTerminal(
     request: TerminalStreamRequest,
     options?: TerminalStreamOptions,
@@ -59,6 +59,41 @@ function invalid(message: string): never {
 
 function clone<T>(value: T): T {
   return structuredClone(value);
+}
+
+const PAGE_CONTINUATION_BYTES = 24;
+const PAGE_CONTINUATION_MAGIC = new Uint8Array([0x50, 0x4b, 0x50, 0x47]);
+
+function encodePageContinuation(offset: number, pageSize: number): Uint8Array {
+  const bytes = new Uint8Array(PAGE_CONTINUATION_BYTES);
+  bytes.set(PAGE_CONTINUATION_MAGIC, 0);
+  const view = new DataView(bytes.buffer);
+  view.setUint16(4, 1, true);
+  view.setUint16(6, 0, true);
+  view.setUint32(8, pageSize, true);
+  view.setUint32(12, 0, true);
+  view.setBigUint64(16, BigInt(offset), true);
+  return bytes;
+}
+
+function decodePageContinuation(bytes: Uint8Array, pageSize: number): number {
+  if (bytes.byteLength !== PAGE_CONTINUATION_BYTES) {
+    invalid("continuation has an invalid length");
+  }
+  if (!PAGE_CONTINUATION_MAGIC.every((byte, index) => bytes[index] === byte)) {
+    invalid("continuation has an invalid magic");
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint16(4, true) !== 1 || view.getUint16(6, true) !== 0) {
+    invalid("continuation has an unsupported version");
+  }
+  if (view.getUint32(8, true) !== pageSize) {
+    invalid("continuation page size does not match the request");
+  }
+  if (view.getUint32(12, true) !== 0) invalid("continuation reserved field is invalid");
+  const offset = view.getBigUint64(16, true);
+  if (offset > BigInt(Number.MAX_SAFE_INTEGER)) invalid("continuation offset is too large");
+  return Number(offset);
 }
 
 function abortableDelay(milliseconds: number, signal: AbortSignal): Promise<void> {
@@ -362,7 +397,7 @@ export class MockBridgeAdapter implements BridgeAdapter {
   private readonly tunnelDelayMs: number;
   private readonly watchdog: MockMemoryWatchdog;
   private readonly tunnelStates = new Map<string, TunnelState>();
-  private readonly controllers = new Set<AbortController>();
+  private readonly controllers = new Map<AbortController, () => void>();
   private disposed = false;
 
   constructor(options: MockBridgeAdapterOptions = {}) {
@@ -395,15 +430,20 @@ export class MockBridgeAdapter implements BridgeAdapter {
     } else {
       signal?.addEventListener("abort", onAbort, { once: true });
     }
-    this.controllers.add(controller);
+    const cleanup = () => signal?.removeEventListener("abort", onAbort);
+    this.controllers.set(controller, cleanup);
     return {
       controller,
-      cleanup: () => signal?.removeEventListener("abort", onAbort),
+      cleanup,
     };
   }
 
-  async queryPage(request: PageRequest): Promise<ArrayBuffer> {
+  async queryPage(
+    request: PageRequest,
+    options: TerminalStreamOptions = {},
+  ): Promise<ArrayBuffer> {
     this.assertActive();
+    throwIfAborted(options.signal);
     if (
       !Number.isSafeInteger(request["page-size"]) ||
       request["page-size"] <= 0 ||
@@ -414,23 +454,15 @@ export class MockBridgeAdapter implements BridgeAdapter {
     if (typeof request["stream-id"] !== "bigint" || request["stream-id"] < 0n) {
       invalid("stream-id must be a non-negative bigint");
     }
-    let offset = 0n;
+    let offset = 0;
     if (request.continuation !== null) {
-      if (
-        !(request.continuation instanceof Uint8Array) ||
-        request.continuation.byteLength !== 8
-      ) {
-        invalid("continuation must be an eight-byte offset or null");
+      if (!(request.continuation instanceof Uint8Array)) {
+        invalid("continuation must be Uint8Array or null");
       }
-      offset = new DataView(
-        request.continuation.buffer,
-        request.continuation.byteOffset,
-        request.continuation.byteLength,
-      ).getBigUint64(0, true);
+      offset = decodePageContinuation(request.continuation, request["page-size"]);
     }
-    if (offset > BigInt(this.datasetRows)) invalid("continuation offset is outside the result set");
-
-    const start = Number(offset);
+    if (offset > this.datasetRows) invalid("continuation offset is outside the result set");
+    const start = offset;
     const end = Math.min(start + request["page-size"], this.datasetRows);
     const rows = end - start;
     const ids: ColumnValue[] = [];
@@ -475,23 +507,23 @@ export class MockBridgeAdapter implements BridgeAdapter {
       ],
     };
     const endOfStream = end === this.datasetRows;
-    const nextContinuation = new Uint8Array(8);
-    if (!endOfStream) {
-      new DataView(nextContinuation.buffer).setBigUint64(0, BigInt(end), true);
-    }
+    const nextContinuation = endOfStream
+      ? null
+      : encodePageContinuation(end, request["page-size"]);
     const frame: BridgeFrame = {
       protocol_version: 1,
       stream_id: request["stream-id"],
       payload: {
         kind: "columnar",
         value: {
-          sequence: offset / BigInt(request["page-size"]),
+          sequence: BigInt(Math.floor(offset / request["page-size"])),
           end_of_stream: endOfStream,
-          next_continuation: endOfStream ? null : nextContinuation,
+          next_continuation: nextContinuation,
           page,
         },
       },
     };
+    throwIfAborted(options.signal);
     return encodeBridgeFrame(frame, {
       maxFrameBytes: DEFAULT_MAX_IN_FLIGHT_BYTES,
       maxChunkBytes: DEFAULT_MAX_CHUNK_BYTES,
@@ -609,6 +641,11 @@ export class MockBridgeAdapter implements BridgeAdapter {
       }
       state.connected = true;
       return clone(state);
+    } catch (error) {
+      if (controller.signal.aborted || this.disposed) {
+        this.tunnelStates.delete(request["chain-id"]);
+      }
+      throw error;
     } finally {
       cleanup();
       this.controllers.delete(controller);
@@ -660,7 +697,10 @@ export class MockBridgeAdapter implements BridgeAdapter {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    for (const controller of this.controllers) controller.abort();
+    for (const [controller, cleanup] of this.controllers) {
+      cleanup();
+      controller.abort();
+    }
     this.controllers.clear();
     this.tunnelStates.clear();
   }

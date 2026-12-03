@@ -71,6 +71,13 @@ impl ColumnarFrame {
                 observed: u64::from(self.page.row_count),
             });
         }
+        let cells = u64::from(self.page.row_count) * self.page.columns.len() as u64;
+        if cells > limits.max_cells {
+            return Err(BridgeFrameError::LimitExceeded {
+                limit: "max-cells",
+                observed: cells,
+            });
+        }
         for column in &self.page.columns {
             for value in &column.values {
                 match value {
@@ -154,7 +161,7 @@ impl ColumnarFrame {
         } else {
             Some(decoder.take(continuation_len)?.to_vec())
         };
-        let page = ColumnarPage::decode(decoder.take_rest())?;
+        let page = ColumnarPage::decode_with_limits(decoder.take_rest(), Some(limits))?;
         let frame = Self {
             sequence,
             end_of_stream,
@@ -205,6 +212,7 @@ impl BridgeFrame {
         let payload_len = match &self.payload {
             BridgeFramePayload::Columnar(frame) => frame.payload_len(limits)?,
             BridgeFramePayload::Binary(chunk) => {
+                limits.check_chunk_len(chunk.payload.len())?;
                 checked_len(BINARY_PREFIX_BYTES, chunk.payload.len())?
             }
         };
@@ -351,14 +359,21 @@ fn decode_binary_chunk(
 ) -> Result<BinaryChunk, BridgeFrameError> {
     let sequence = decoder.u64()?;
     let end_of_stream = decoder.flag()?;
+    let payload_len = decoder.remaining();
+    token.check()?;
+    limits.check_chunk_len(payload_len)?;
+    if payload_len > MAX_BRIDGE_FRAME_BYTES - HEADER_BYTES - BINARY_PREFIX_BYTES {
+        return Err(BridgeFrameError::LimitExceeded {
+            limit: "max-frame-bytes",
+            observed: payload_len as u64,
+        });
+    }
     let payload = decoder.take_rest().to_vec();
     let chunk = BinaryChunk {
         sequence,
         end_of_stream,
         payload,
     };
-    validate_binary_chunk(&chunk)?;
-    limits.check_chunk(chunk.payload.len(), token)?;
     Ok(chunk)
 }
 
@@ -396,6 +411,10 @@ impl<'a> Decoder<'a> {
         let value = &self.input[self.offset..];
         self.offset = self.input.len();
         value
+    }
+
+    fn remaining(&self) -> usize {
+        self.input.len() - self.offset
     }
 
     fn u8(&mut self) -> Result<u8, BridgeFrameError> {

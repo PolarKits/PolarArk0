@@ -12,6 +12,7 @@ pub mod error;
 pub mod memory_watchdog;
 pub mod plugin_manifest;
 pub mod rule_schema;
+pub mod wire;
 
 #[cfg(test)]
 mod tests;
@@ -36,6 +37,10 @@ pub use bridge_frame::{
 pub use error::AbiError;
 pub use plugin_manifest::PluginManifest;
 pub use rule_schema::{RulePackageManifest, RuleRegistry};
+pub use wire::{
+    BinaryChunkWire, BridgeFramePayloadWire, BridgeFrameWire, ColumnValueWire, ColumnWire,
+    ColumnarFrameWire, ColumnarPageWire, GeometryRefWire, WireError, format_float64, parse_float64,
+};
 
 /// Crate identifier retained for workspace smoke verification.
 pub const CRATE_NAME: &str = "plugin-abi";
