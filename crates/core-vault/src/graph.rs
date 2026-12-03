@@ -28,6 +28,16 @@ pub enum Error {
         current: Hlc,
         incoming: Hlc,
     },
+    #[error("HLC exhausted for node `{node}` at `{current:?}`")]
+    HlcExhausted { node: Id, current: Hlc },
+    #[error(
+        "tombstone `{node}` has conflict_hlc `{conflict_hlc:?}` earlier than deleted_at `{deleted_at:?}`"
+    )]
+    InvalidTombstoneVersion {
+        node: Id,
+        deleted_at: Hlc,
+        conflict_hlc: Hlc,
+    },
     #[error("duplicate parent-edge update for `{0}`")]
     DuplicateEdgeUpdate(Id),
     #[error("invalid policy on `{node}`: {reason}")]
@@ -76,8 +86,9 @@ pub struct Move {
     pub new_parent: Id,
 }
 
-/// A remotely observed conflicting parent edge. Batch application is atomic and
-/// repairs every resulting cycle before committing.
+/// Input for the local transaction helper `Graph::apply_parent_edges`.
+/// This is not a distributed merge primitive and performs no replica delivery,
+/// causal ordering, or CRDT convergence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParentEdgeUpdate {
     pub node: Id,
@@ -172,6 +183,7 @@ impl Graph {
                 return Err(Error::ProtectedGroup(group.id));
             }
             candidate.ensure_free(&group.id)?;
+            validate_tombstone_version(&group.id, group.deleted_at, group.conflict_hlc)?;
             validate_policy(&group.id, &group.policy)?;
             candidate.groups.insert(group.id.clone(), group);
         }
@@ -198,6 +210,7 @@ impl Graph {
                 });
             }
             validate_policy(&asset.id, &asset.policy)?;
+            validate_tombstone_version(&asset.id, asset.deleted_at, asset.conflict_hlc)?;
             if asset.deleted_at.is_none() && asset.group.is_none() {
                 return Err(Error::MissingAssetGroup(asset.id));
             }
@@ -282,7 +295,7 @@ impl Graph {
 
     /// Assign a live node's parent using wall-clock time merged with its edge HLC.
     pub fn move_node(&mut self, node: &Id, parent: Option<Id>) -> Result<Move> {
-        let clock = Hlc::now().observe(self.edge_hlc(node)?);
+        let clock = self.next_edge_clock(node)?;
         self.move_node_at(node, parent, clock)
     }
 
@@ -332,6 +345,11 @@ impl Graph {
         }
     }
 
+    fn next_edge_clock(&self, node: &Id) -> Result<Hlc> {
+        let current = self.edge_hlc(node)?;
+        advance_clock(node, Hlc::now().observe(current))
+    }
+
     fn check_edge_version(&self, node: &Id, incoming: Hlc) -> Result<()> {
         let current = self.edge_hlc(node)?;
         if incoming < current {
@@ -354,6 +372,7 @@ impl Graph {
             self.assets.get(node).and_then(|asset| asset.group.as_ref())
         };
         if incoming < current
+            || (current == Hlc::MAX && parent != current_parent)
             || (incoming == current
                 && current_parent.is_some_and(|current| parent.is_none_or(|new| current > new)))
         {
@@ -366,8 +385,9 @@ impl Graph {
         Ok(())
     }
 
-    /// Atomically apply a batch of conflicting parent edges and deterministically
-    /// repair all cycles, including multiple independent cycles, in one commit.
+    /// Local transaction helper: atomically apply already-resolved parent-edge
+    /// updates and repair local cycles. It is not a distributed merge primitive,
+    /// does not order cross-replica delivery, and provides no CRDT convergence.
     /// Returns the repair moves; stale or invalid input leaves the graph unchanged.
     pub fn apply_parent_edges(&mut self, updates: &[ParentEdgeUpdate]) -> Result<Vec<Move>> {
         let mut candidate = self.clone();
@@ -463,10 +483,12 @@ impl Graph {
             .get_mut(&winner)
             .ok_or_else(|| Error::MissingNode(winner.clone()))?;
         let old_parent = group.parent.clone();
-        let clock = requested_clock
-            .unwrap_or(group.conflict_hlc)
-            .observe(group.conflict_hlc)
-            .tick();
+        let clock = advance_clock(
+            &winner,
+            requested_clock
+                .unwrap_or_else(Hlc::now)
+                .observe(group.conflict_hlc),
+        )?;
         group.parent = Some(RecoveryArea::Unassigned.group_id());
         group.conflict_hlc = clock;
         group.cycle_break_hlc = Some(clock);
@@ -607,7 +629,7 @@ impl Graph {
     pub fn break_cycle(&mut self, cycle: &[Id], clock: Hlc) -> Result<Option<Move>> {
         let mut candidate = self.clone();
         let winner = candidate.cycle_winner(cycle)?;
-        candidate.check_edge_hlc(&winner, clock, Some(&RecoveryArea::Unassigned.group_id()))?;
+        candidate.check_edge_version(&winner, clock)?;
         let moved = candidate.break_one_cycle(cycle, Some(clock))?;
         // Unified multi-cycle semantics: a valid requested cycle is repaired first,
         // then every remaining cycle is repaired in the same atomic candidate.
@@ -639,7 +661,7 @@ impl Graph {
     /// Tombstone a group and move all direct non-system children, including
     /// tombstones, into the recovered area so no node retains a deleted parent.
     pub fn delete_group(&mut self, id: &Id) -> Result<()> {
-        let clock = Hlc::now().observe(self.edge_hlc(id)?);
+        let clock = self.next_edge_clock(id)?;
         self.delete_group_at(id, clock)
     }
 
@@ -661,37 +683,37 @@ impl Graph {
             .filter(|g| g.parent.as_ref() == Some(id) && !Self::is_system_group(&g.id))
             .map(|g| g.id.clone())
             .collect();
-        for child_id in child_groups {
-            candidate.check_edge_hlc(
-                &child_id,
-                clock,
-                Some(&RecoveryArea::RECOVERED.to_owned()),
-            )?;
-            let child = candidate
-                .groups
-                .get_mut(&child_id)
-                .ok_or_else(|| Error::MissingNode(child_id.clone()))?;
-            child.parent = Some(RecoveryArea::RECOVERED.to_owned());
-            child.conflict_hlc = clock;
-        }
         let child_assets: Vec<Id> = candidate
             .assets
             .values()
             .filter(|a| a.group.as_ref() == Some(id))
             .map(|a| a.id.clone())
             .collect();
+        let max_child_edge = child_groups
+            .iter()
+            .chain(child_assets.iter())
+            .map(|child| candidate.edge_hlc(child))
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .fold(clock, |current, remote| current.observe(remote));
+        // Recovery migration is a new local version, not an ordinary equal-HLC
+        // parent rewrite, so the parent_id tie-break does not apply.
+        let migration_clock = advance_clock(id, max_child_edge)?;
+        for child_id in child_groups {
+            let child = candidate
+                .groups
+                .get_mut(&child_id)
+                .ok_or_else(|| Error::MissingNode(child_id.clone()))?;
+            child.parent = Some(RecoveryArea::RECOVERED.to_owned());
+            child.conflict_hlc = migration_clock;
+        }
         for child_id in child_assets {
-            candidate.check_edge_hlc(
-                &child_id,
-                clock,
-                Some(&RecoveryArea::RECOVERED.to_owned()),
-            )?;
             let child = candidate
                 .assets
                 .get_mut(&child_id)
                 .ok_or_else(|| Error::MissingNode(child_id.clone()))?;
             child.group = Some(RecoveryArea::RECOVERED.to_owned());
-            child.conflict_hlc = clock;
+            child.conflict_hlc = migration_clock;
         }
         let group = candidate
             .groups
@@ -707,7 +729,7 @@ impl Graph {
     }
 
     pub fn delete_asset(&mut self, id: &Id) -> Result<()> {
-        let clock = Hlc::now().observe(self.edge_hlc(id)?);
+        let clock = self.next_edge_clock(id)?;
         self.delete_asset_at(id, clock)
     }
 
@@ -757,7 +779,7 @@ impl Graph {
     }
 
     pub fn restore_group(&mut self, id: &Id, parent: Id) -> Result<()> {
-        let clock = Hlc::now().observe(self.edge_hlc(id)?);
+        let clock = self.next_edge_clock(id)?;
         self.restore_group_at(id, parent, clock)
     }
 
@@ -771,7 +793,12 @@ impl Graph {
         if group.deleted_at.is_none() {
             return Err(Error::InvalidParent(id.clone()));
         }
-        self.check_edge_hlc(id, clock, Some(&parent))?;
+        self.check_edge_version(id, clock)?;
+        let clock = if clock == self.edge_hlc(id)? {
+            advance_clock(id, clock)?
+        } else {
+            clock
+        };
         self.live_group(&parent)?;
         self.validate_new_edge(id, &parent)?;
         let group = self
@@ -786,7 +813,7 @@ impl Graph {
     }
 
     pub fn restore_asset(&mut self, id: &Id, group: Id) -> Result<()> {
-        let clock = Hlc::now().observe(self.edge_hlc(id)?);
+        let clock = self.next_edge_clock(id)?;
         self.restore_asset_at(id, group, clock)
     }
 
@@ -799,7 +826,12 @@ impl Graph {
         if asset.deleted_at.is_none() {
             return Err(Error::InvalidParent(id.clone()));
         }
-        self.check_edge_hlc(id, clock, Some(&group))?;
+        self.check_edge_version(id, clock)?;
+        let clock = if clock == self.edge_hlc(id)? {
+            advance_clock(id, clock)?
+        } else {
+            clock
+        };
         self.live_group(&group)?;
         let asset = self
             .assets
@@ -824,8 +856,8 @@ impl Graph {
         Ok(())
     }
 
-    /// Scan every group declaration, including tombstones, and every live asset.
-    /// This protects shadowed policies and cannot be blocked by unrelated bad refs.
+    /// Scan every group and asset declaration, including tombstones. This protects
+    /// shadowed policies and cannot be blocked by unrelated bad refs.
     fn ensure_credential_unreferenced(&self, id: &Id) -> Result<()> {
         for group in self.groups.values() {
             if policy_references(&group.policy, id) {
@@ -835,7 +867,7 @@ impl Graph {
                 });
             }
         }
-        for asset in self.assets.values().filter(|a| a.deleted_at.is_none()) {
+        for asset in self.assets.values() {
             if policy_references(&asset.policy, id) {
                 return Err(Error::CredentialInUse {
                     credential: id.clone(),
@@ -859,6 +891,26 @@ impl Graph {
         self.credentials.remove(id);
         Ok(())
     }
+}
+
+fn advance_clock(node: &Id, observed: Hlc) -> Result<Hlc> {
+    observed.checked_tick().ok_or(Error::HlcExhausted {
+        node: node.clone(),
+        current: observed,
+    })
+}
+
+fn validate_tombstone_version(node: &Id, deleted_at: Option<Hlc>, conflict_hlc: Hlc) -> Result<()> {
+    if let Some(deleted) = deleted_at
+        && conflict_hlc < deleted
+    {
+        return Err(Error::InvalidTombstoneVersion {
+            node: node.clone(),
+            deleted_at: deleted,
+            conflict_hlc,
+        });
+    }
+    Ok(())
 }
 
 fn validate_policy(node: &Id, policy: &GroupPolicy) -> Result<()> {
@@ -1101,6 +1153,39 @@ mod tests {
             graph.groups()["d"].parent.as_deref(),
             Some(RecoveryArea::UNASSIGNED)
         );
+    }
+
+    #[test]
+    fn equal_hlc_cycle_migration_to_unassigned_bypasses_parent_tie_break() {
+        let mut graph = Graph::new();
+        graph.add_group(node("z", None)).unwrap();
+        graph.groups.insert("a".into(), node("a", Some("z")));
+        graph.groups.get_mut("z").unwrap().parent = Some("a".into());
+        for id in ["a", "z"] {
+            graph.groups.get_mut(id).unwrap().conflict_hlc = Hlc {
+                physical_ms: 5,
+                logical: 0,
+            };
+        }
+        let moved = graph
+            .break_cycle(
+                &["a".into(), "z".into()],
+                Hlc {
+                    physical_ms: 5,
+                    logical: 0,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(moved.node, "z");
+        assert_eq!(
+            graph.groups()["z"].conflict_hlc,
+            Hlc {
+                physical_ms: 5,
+                logical: 1
+            }
+        );
+        graph.validate_dag().unwrap();
     }
 
     #[test]

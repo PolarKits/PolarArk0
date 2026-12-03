@@ -140,8 +140,11 @@ fn cycle_repair_advances_winner_edge_and_rejects_old_replay() {
         graph.groups()["b"].parent.as_deref(),
         Some(RecoveryArea::UNASSIGNED)
     );
-    assert_eq!(graph.groups()["b"].conflict_hlc, hlc(10, 1));
-    assert_eq!(graph.groups()["b"].cycle_break_hlc, Some(hlc(10, 1)));
+    assert!(graph.groups()["b"].conflict_hlc > hlc(10, 0));
+    assert_eq!(
+        graph.groups()["b"].cycle_break_hlc,
+        Some(graph.groups()["b"].conflict_hlc)
+    );
     let before = graph.groups().clone();
     assert!(matches!(
         graph.apply_parent_edges(&[edge("b", "a", hlc(10, 0))]),
@@ -202,7 +205,7 @@ fn group_delete_records_own_hlc_and_restore_cannot_regress() {
     graph
         .restore_group_at(&"g".into(), RecoveryArea::RECOVERED.into(), hlc(5, 0))
         .unwrap();
-    assert_eq!(graph.groups()["g"].conflict_hlc, hlc(5, 0));
+    assert_eq!(graph.groups()["g"].conflict_hlc, hlc(5, 1));
 }
 
 #[test]

@@ -17,6 +17,11 @@ impl Hlc {
         logical: 0,
     };
 
+    pub const MAX: Self = Self {
+        physical_ms: u64::MAX,
+        logical: u32::MAX,
+    };
+
     /// Current wall-clock time in milliseconds, with a zero logical counter.
     pub fn now() -> Self {
         let physical_ms = std::time::SystemTime::now()
@@ -29,16 +34,21 @@ impl Hlc {
         }
     }
 
-    /// Advance the logical counter in the same millisecond, carrying into the
-    /// physical clock on overflow. The original value is not modified.
-    pub fn tick(&self) -> Self {
+    /// Checked advance. Returns `None` only at the absolute HLC upper bound.
+    pub fn checked_tick(&self) -> Option<Self> {
         match self.logical.checked_add(1) {
-            Some(logical) => Self { logical, ..*self },
-            None => Self {
-                physical_ms: self.physical_ms.saturating_add(1),
+            Some(logical) => Some(Self { logical, ..*self }),
+            None => self.physical_ms.checked_add(1).map(|physical_ms| Self {
+                physical_ms,
                 logical: 0,
-            },
+            }),
         }
+    }
+
+    /// Advance without ever regressing. At the absolute bound the value saturates
+    /// to `Hlc::MAX`; callers that must allocate a new version use `checked_tick`.
+    pub fn tick(&self) -> Self {
+        self.checked_tick().unwrap_or(Self::MAX)
     }
 
     /// Merge a remote observation. Physical time dominates; an equal physical

@@ -64,7 +64,7 @@ fn hlc_tick_and_observe_are_monotonic_and_clamp_regressions() {
     assert_eq!(current.observe(hlc(100, 2)), current);
     let max = hlc(7, u32::MAX);
     assert_eq!(max.tick(), hlc(8, 0));
-    assert_eq!(hlc(u64::MAX, u32::MAX).tick(), hlc(u64::MAX, 0));
+    assert_eq!(hlc(u64::MAX, u32::MAX).tick(), Hlc::MAX);
 }
 
 #[test]
@@ -90,8 +90,8 @@ fn public_batch_entry_repairs_multiple_independent_cycles_atomically() {
             Some(RecoveryArea::UNASSIGNED)
         );
     }
-    assert_eq!(graph.groups()["b"].conflict_hlc, hlc(20, 1));
-    assert_eq!(graph.groups()["d"].conflict_hlc, hlc(40, 1));
+    assert!(graph.groups()["b"].conflict_hlc > hlc(20, 0));
+    assert!(graph.groups()["d"].conflict_hlc > hlc(40, 0));
     graph.validate_dag().unwrap();
 }
 
@@ -151,7 +151,7 @@ fn parent_edge_hlc_is_maintained_and_stale_updates_are_rejected() {
         .set_group_conflict_hlc(&"g".into(), hlc(8, 0))
         .unwrap();
     graph.delete_group_at(&"g".into(), hlc(8, 0)).unwrap();
-    assert_eq!(graph.assets()["a"].conflict_hlc, hlc(8, 0));
+    assert!(graph.assets()["a"].conflict_hlc > hlc(8, 0));
     assert!(matches!(
         graph.restore_group_at(&"g".into(), RecoveryArea::RECOVERED.into(), hlc(7, 0)),
         Err(Error::StaleHlc { .. })

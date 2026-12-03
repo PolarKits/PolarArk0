@@ -1,6 +1,8 @@
 //! PolarArk in-memory asset hierarchy, inheritance and recovery model.
 //!
 //! This crate deliberately contains no persistence, network, driver or re-encryption code.
+//! `Graph::apply_parent_edges` is a local transaction helper, not a distributed
+//! merge primitive; cross-replica CRDT semantics are outside this crate's scope.
 
 mod graph;
 mod inheritance;

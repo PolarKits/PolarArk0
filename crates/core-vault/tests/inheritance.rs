@@ -210,7 +210,12 @@ fn override_and_disabled_block_ancestors_independently() {
 fn restored_asset_with_deleted_credential_fails_resolution() {
     let mut graph = Graph::new();
     graph.add_group(group("root", None)).unwrap();
-    graph.add_credential(credential("c1")).unwrap();
+    let mut deleted = credential("c1");
+    deleted.deleted_at = Some(Hlc {
+        physical_ms: 2,
+        logical: 0,
+    });
+    graph.add_credential(deleted).unwrap();
     let mut item = asset("a", "root");
     item.policy.credential_ref = InheritPolicy::Override("c1".into());
     graph.add_asset(item).unwrap();
@@ -219,15 +224,6 @@ fn restored_asset_with_deleted_credential_fails_resolution() {
             &"a".into(),
             Hlc {
                 physical_ms: 3,
-                logical: 0,
-            },
-        )
-        .unwrap();
-    graph
-        .delete_credential(
-            &"c1".into(),
-            Hlc {
-                physical_ms: 5,
                 logical: 0,
             },
         )
@@ -440,6 +436,9 @@ fn purge_rejects_restored_direct_inherited_and_jump_references() {
         }
         graph.add_asset(item).unwrap();
         graph
+            .set_asset_policy(&"a".into(), GroupPolicy::default())
+            .unwrap();
+        graph
             .delete_asset_at(
                 &"a".into(),
                 Hlc {
@@ -532,6 +531,10 @@ fn tombstone_and_live_group_writes_validate_parent_and_cycles() {
         physical_ms: 1,
         logical: 0,
     });
+    tombstone.conflict_hlc = Hlc {
+        physical_ms: 1,
+        logical: 0,
+    };
     assert!(matches!(
         graph.add_group(tombstone),
         Err(Error::InvalidParent(_))
@@ -541,6 +544,10 @@ fn tombstone_and_live_group_writes_validate_parent_and_cycles() {
         physical_ms: 1,
         logical: 0,
     });
+    self_cycle.conflict_hlc = Hlc {
+        physical_ms: 1,
+        logical: 0,
+    };
     assert!(matches!(
         graph.add_group(self_cycle),
         Err(Error::DeletedParent(_))
@@ -550,6 +557,10 @@ fn tombstone_and_live_group_writes_validate_parent_and_cycles() {
         physical_ms: 1,
         logical: 0,
     });
+    valid.conflict_hlc = Hlc {
+        physical_ms: 1,
+        logical: 0,
+    };
     graph.add_group(valid).unwrap();
     assert!(matches!(
         graph.move_node(&"root".into(), Some("old".into())),
@@ -603,12 +614,20 @@ fn tombstone_children_and_assets_move_with_deleted_parent_and_parent_can_restore
         physical_ms: 1,
         logical: 0,
     });
+    tombstone_group.conflict_hlc = Hlc {
+        physical_ms: 1,
+        logical: 0,
+    };
     graph.add_group(tombstone_group).unwrap();
     let mut tombstone_asset = asset("old-asset", "parent");
     tombstone_asset.deleted_at = Some(Hlc {
         physical_ms: 2,
         logical: 0,
     });
+    tombstone_asset.conflict_hlc = Hlc {
+        physical_ms: 2,
+        logical: 0,
+    };
     graph.add_asset(tombstone_asset).unwrap();
     graph.add_asset(asset("live-asset", "parent")).unwrap();
     graph
