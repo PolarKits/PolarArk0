@@ -6,12 +6,12 @@ mod graph;
 mod inheritance;
 mod model;
 
-pub use graph::{Error, Graph, Move};
+pub use graph::{Error, Graph, Move, ParentEdgeUpdate};
 pub use inheritance::{EffectivePolicy, ResolvedField};
 pub use model::{
     Asset, AssetCategory, AssetKind, ConnectionConfig, Credential, Group, GroupPolicy, Hlc, Id,
-    InheritPolicy, JumpHop, MonitorPolicy, ProxyConfig, RecoveryArea, Result, SafetyTier, Secret,
-    SpatialFormat,
+    InheritPolicy, JumpHop, MonitorPolicy, ProxyConfig, ProxyProtocol, RecoveryArea, Result,
+    SafetyTier, Secret, SpatialFormat, SpatialLocation,
 };
 
 /// Crate identifier for workspace smoke verification.

@@ -24,14 +24,6 @@ impl Graph {
     /// Resolve from the asset upward. The first Inherit/Override/Disabled decision wins.
     /// An unset root is simply unset; explicit Disabled is distinguishable from unset.
     pub fn resolve(&self, asset_id: &Id) -> Result<EffectivePolicy> {
-        self.resolve_internal(asset_id, None)
-    }
-
-    pub(crate) fn resolve_internal(
-        &self,
-        asset_id: &Id,
-        allowed_deleted_credential: Option<&Id>,
-    ) -> Result<EffectivePolicy> {
         let asset = self
             .assets()
             .get(asset_id)
@@ -72,23 +64,16 @@ impl Graph {
             |v| *v,
             asset_id,
         )?;
-        let safety_tier = resolve_field(
-            self,
-            &chain,
-            &asset.policy,
-            |p| &p.safety_tier,
-            |v| *v,
-            asset_id,
-        )?;
+        let safety_tier = resolve_safety_tier(self, &chain, &asset.policy, asset_id)?;
         if let Some(id) = &credential_ref.value {
-            self.live_credential(id, allowed_deleted_credential)?;
+            self.live_credential(id)?;
         }
         if let Some(hops) = &jump_chain.value {
             for hop in hops {
                 if hop.port == 0 {
                     return Err(Error::InvalidJumpPort(hop.id.clone()));
                 }
-                self.live_credential(&hop.credential_ref, allowed_deleted_credential)?;
+                self.live_credential(&hop.credential_ref)?;
             }
         }
         Ok(EffectivePolicy {
@@ -100,20 +85,92 @@ impl Graph {
         })
     }
 
-    fn live_credential(
-        &self,
-        id: &Id,
-        allowed_deleted_credential: Option<&Id>,
-    ) -> Result<&Credential> {
+    fn live_credential(&self, id: &Id) -> Result<&Credential> {
         let credential = self
             .credentials()
             .get(id)
             .ok_or_else(|| Error::MissingCredential(id.clone()))?;
-        if credential.deleted_at.is_some() && allowed_deleted_credential != Some(id) {
+        if credential.deleted_at.is_some() {
             return Err(Error::UnresolvedCredential(id.clone()));
         }
         Ok(credential)
     }
+}
+
+fn resolve_safety_tier(
+    graph: &Graph,
+    chain: &[Id],
+    local: &GroupPolicy,
+    asset_id: &Id,
+) -> Result<ResolvedField<SafetyTier>> {
+    match &local.safety_tier {
+        InheritPolicy::Disabled => {
+            return ensure_no_production_ancestor(graph, chain, asset_id, asset_id);
+        }
+        InheritPolicy::Override(value) => {
+            return Ok(ResolvedField {
+                value: Some(*value),
+                source: Some(asset_id.clone()),
+                disabled: false,
+            });
+        }
+        InheritPolicy::Inherit => {}
+    }
+    for (index, group) in chain.iter().enumerate() {
+        let policy = &graph
+            .groups()
+            .get(group)
+            .ok_or_else(|| Error::MissingNode(group.clone()))?
+            .policy;
+        match &policy.safety_tier {
+            InheritPolicy::Disabled => {
+                return ensure_no_production_ancestor(graph, &chain[index + 1..], asset_id, group);
+            }
+            InheritPolicy::Override(value) => {
+                return Ok(ResolvedField {
+                    value: Some(*value),
+                    source: Some(group.clone()),
+                    disabled: false,
+                });
+            }
+            InheritPolicy::Inherit => {}
+        }
+    }
+    Ok(ResolvedField {
+        value: None,
+        source: None,
+        disabled: false,
+    })
+}
+
+fn ensure_no_production_ancestor(
+    graph: &Graph,
+    chain: &[Id],
+    asset_id: &Id,
+    disabled_source: &Id,
+) -> Result<ResolvedField<SafetyTier>> {
+    for group in chain {
+        let policy = &graph
+            .groups()
+            .get(group)
+            .ok_or_else(|| Error::MissingNode(group.clone()))?
+            .policy;
+        if matches!(
+            policy.safety_tier,
+            InheritPolicy::Override(SafetyTier::Production)
+        ) {
+            return Err(Error::SafetyTierDowngrade {
+                asset: asset_id.clone(),
+                origin: group.clone(),
+            });
+        }
+        if matches!(policy.safety_tier, InheritPolicy::Disabled) {
+            // A nearer ancestor already disabled this non-override field; fail closed
+            // by retaining any older Production protection rather than silently dropping it.
+            continue;
+        }
+    }
+    Ok(disabled(disabled_source.clone()))
 }
 
 fn resolve_field<T: Clone, F, G>(

@@ -23,6 +23,7 @@ fn asset(id: &str, group: &str) -> Asset {
         },
         policy: GroupPolicy::default(),
         deleted_at: None,
+        conflict_hlc: Hlc::ORIGIN,
         cycle_break_hlc: None,
     }
 }
@@ -63,6 +64,8 @@ fn policy() -> GroupPolicy {
         credential_ref: InheritPolicy::Override("c2".into()),
         proxy: InheritPolicy::Override(ProxyConfig {
             id: "p1".into(),
+            host: "proxy.example.invalid".into(),
+            protocol: ProxyProtocol::Http,
             port: 8080,
         }),
         monitor_policy: InheritPolicy::Override(monitor()),
@@ -138,6 +141,7 @@ fn all_six_categories_and_all_twenty_one_kinds_are_covered() {
             },
             AssetKind::SpatialDataSource => ConnectionConfig::Spatial {
                 format: SpatialFormat::GeoPackage,
+                location: SpatialLocation::LocalPath("/data/map.gpkg".into()),
             },
             AssetKind::ErDiagram => ConnectionConfig::ErDiagram {
                 database: "main".into(),
@@ -220,13 +224,25 @@ fn inherited_deleted_credential_fails_resolution() {
         )
         .unwrap();
     graph
-        .delete_credential(
-            &"c1".into(),
+        .delete_group(
+            &"root".into(),
             Hlc {
                 physical_ms: 4,
                 logical: 0,
             },
         )
+        .unwrap();
+    graph
+        .delete_credential(
+            &"c1".into(),
+            Hlc {
+                physical_ms: 5,
+                logical: 0,
+            },
+        )
+        .unwrap();
+    graph
+        .restore_group(&"root".into(), RecoveryArea::RECOVERED.into())
         .unwrap();
     graph.restore_asset(&"a".into(), "root".into()).unwrap();
     assert!(graph.credentials()["c1"].deleted_at.is_some());
@@ -289,6 +305,9 @@ fn credential_deletion_rejects_direct_and_inherited_live_references() {
                 logical: 0,
             },
         )
+        .unwrap();
+    graph
+        .set_group_policy(&"root".into(), GroupPolicy::default())
         .unwrap();
     graph
         .delete_credential(
@@ -375,18 +394,20 @@ fn group_and_asset_tombstones_move_to_recovered_and_restore() {
 }
 
 #[test]
-fn credential_debug_and_serialization_never_expose_secret() {
+fn credential_serialization_fails_closed_and_debug_redacts_secret() {
     let c = credential("c1");
     assert!(format!("{c:?}").contains("REDACTED"));
     assert!(!format!("{c:?}").contains("sensitive"));
-    let secret_json = serde_json::to_string(&c.secret).unwrap();
-    let credential_json = serde_json::to_string(&c).unwrap();
-    for output in [&secret_json, &credential_json] {
-        assert!(output.contains("REDACTED"));
-        assert!(!output.contains("sensitive"));
-    }
+    assert_eq!(c.secret.expose(), "sensitive");
+    assert!(serde_json::to_string(&c.secret).is_err());
+    assert!(serde_json::to_string(&c).is_err());
     assert!(serde_json::from_str::<Secret>("\"sensitive\"").is_err());
-    assert!(serde_json::from_value::<Credential>(serde_json::to_value(&c).unwrap()).is_err());
+    assert!(
+        serde_json::from_str::<Credential>(
+            r#"{"id":"c1","name":"c1","username":"tester","secret":"sensitive","deleted_at":null}"#,
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -440,13 +461,25 @@ fn purge_rejects_restored_direct_inherited_and_jump_references() {
             )
             .unwrap();
         graph
-            .delete_credential(
-                &"c1".into(),
+            .delete_group(
+                &"root".into(),
                 Hlc {
                     physical_ms: 2,
                     logical: 0,
                 },
             )
+            .unwrap();
+        graph
+            .delete_credential(
+                &"c1".into(),
+                Hlc {
+                    physical_ms: 3,
+                    logical: 0,
+                },
+            )
+            .unwrap();
+        graph
+            .restore_group(&"root".into(), RecoveryArea::RECOVERED.into())
             .unwrap();
         graph.restore_asset(&"a".into(), "root".into()).unwrap();
         assert!(
@@ -637,7 +670,10 @@ fn all_spatial_formats_are_accepted() {
     {
         let mut item = asset(&format!("spatial-{index}"), "root");
         item.kind = AssetKind::SpatialDataSource;
-        item.connection = ConnectionConfig::Spatial { format };
+        item.connection = ConnectionConfig::Spatial {
+            format,
+            location: SpatialLocation::LocalPath(format!("/data/map.{format:?}")),
+        };
         graph.add_asset(item).unwrap();
     }
     assert_eq!(graph.assets().len(), 4);

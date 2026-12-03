@@ -1,5 +1,5 @@
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
-use zeroize::Zeroize;
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _, ser::Error as _};
+use zeroize::Zeroizing;
 
 pub type Id = String;
 pub use crate::graph::Error;
@@ -16,6 +16,30 @@ impl Hlc {
         physical_ms: 0,
         logical: 0,
     };
+
+    /// Advance the logical counter in the same millisecond, carrying into the
+    /// physical clock on overflow. The original value is not modified.
+    pub fn tick(&self) -> Self {
+        match self.logical.checked_add(1) {
+            Some(logical) => Self { logical, ..*self },
+            None => Self {
+                physical_ms: self.physical_ms.saturating_add(1),
+                logical: 0,
+            },
+        }
+    }
+
+    /// Merge a remote observation. Physical time dominates; an equal physical
+    /// time keeps the greater logical counter. Regressions are clamped.
+    pub fn observe(&self, remote: Self) -> Self {
+        if remote.physical_ms > self.physical_ms
+            || (remote.physical_ms == self.physical_ms && remote.logical > self.logical)
+        {
+            remote
+        } else {
+            *self
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,7 +120,7 @@ impl AssetKind {
     ];
 
     pub fn accepts_connection(self, connection: &ConnectionConfig) -> bool {
-        matches!(
+        let compatible = matches!(
             (self, connection),
             (Self::Ssh, ConnectionConfig::Ssh { .. })
                 | (Self::Rdp, ConnectionConfig::Rdp { .. })
@@ -122,7 +146,12 @@ impl AssetKind {
                 | (Self::ErDiagram, ConnectionConfig::ErDiagram { .. })
                 | (Self::MarkdownNote, ConnectionConfig::Markdown)
                 | (Self::AiProvider, ConnectionConfig::AiProvider { .. })
-        )
+        );
+        compatible
+            && match connection {
+                ConnectionConfig::Spatial { location, .. } => location.is_valid(),
+                _ => true,
+            }
     }
 
     /// Data-source category. Remote sessions and non-data assets have no category.
@@ -199,6 +228,7 @@ pub enum ConnectionConfig {
     },
     Spatial {
         format: SpatialFormat,
+        location: SpatialLocation,
     },
     ErDiagram {
         database: String,
@@ -231,6 +261,31 @@ impl ConnectionConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpatialLocation {
+    LocalPath(String),
+    RemoteUri(String),
+    ObjectStore {
+        endpoint: String,
+        bucket: String,
+        key: String,
+    },
+}
+
+impl SpatialLocation {
+    pub fn is_valid(&self) -> bool {
+        match self {
+            Self::LocalPath(path) => !path.trim().is_empty(),
+            Self::RemoteUri(uri) => !uri.trim().is_empty(),
+            Self::ObjectStore {
+                endpoint,
+                bucket,
+                key,
+            } => !endpoint.trim().is_empty() && !bucket.trim().is_empty() && !key.trim().is_empty(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SpatialFormat {
     Udbx,
@@ -252,10 +307,25 @@ pub struct MonitorPolicy {
     pub sample_processes: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProxyProtocol {
+    Http,
+    Https,
+    Socks5,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProxyConfig {
     pub id: Id,
+    pub host: String,
+    pub protocol: ProxyProtocol,
     pub port: u16,
+}
+
+impl ProxyConfig {
+    pub fn is_valid(&self) -> bool {
+        !self.id.trim().is_empty() && !self.host.trim().is_empty() && self.port > 0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -301,16 +371,18 @@ pub struct Asset {
     pub connection: ConnectionConfig,
     pub policy: GroupPolicy,
     pub deleted_at: Option<Hlc>,
+    /// Conflict HLC of the asset's outgoing group edge.
+    pub conflict_hlc: Hlc,
     pub cycle_break_hlc: Option<Hlc>,
 }
 
-/// Sensitive payload. Serialization is always redacted; deserialization is forbidden.
+/// Sensitive payload backed by Zeroizing memory; serde fails closed in both directions.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Secret(String);
+pub struct Secret(Zeroizing<String>);
 
 impl Secret {
     pub fn new(value: String) -> Self {
-        Self(value)
+        Self(Zeroizing::new(value))
     }
 
     pub fn expose(&self) -> &str {
@@ -319,8 +391,10 @@ impl Secret {
 }
 
 impl Serialize for Secret {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        serializer.serialize_str("[REDACTED]")
+    fn serialize<S: Serializer>(&self, _serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        Err(S::Error::custom(
+            "secret serialization is forbidden; use an encrypted vault path",
+        ))
     }
 }
 
@@ -338,20 +412,22 @@ impl std::fmt::Debug for Secret {
     }
 }
 
-impl Drop for Secret {
-    fn drop(&mut self) {
-        self.0.zeroize();
-    }
-}
-
-/// Credential serialization is redacted; deserialization is rejected before reading fields.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Credential serialization and deserialization both fail closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Credential {
     pub id: Id,
     pub name: String,
     pub username: String,
     pub secret: Secret,
     pub deleted_at: Option<Hlc>,
+}
+
+impl Serialize for Credential {
+    fn serialize<S: Serializer>(&self, _serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        Err(S::Error::custom(
+            "credential serialization is forbidden; use an encrypted vault path",
+        ))
+    }
 }
 
 impl<'de> Deserialize<'de> for Credential {
@@ -377,5 +453,20 @@ impl RecoveryArea {
             Self::Unassigned => Self::UNASSIGNED.to_owned(),
             Self::Recovered => Self::RECOVERED.to_owned(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_storage_is_zeroizing_string() {
+        let secret = Secret::new("sensitive".into());
+        fn assert_zeroizing_storage(value: &Zeroizing<String>) {
+            assert_eq!(value.as_str(), "sensitive");
+        }
+        assert_zeroizing_storage(&secret.0);
+        assert_eq!(secret.expose(), "sensitive");
     }
 }
