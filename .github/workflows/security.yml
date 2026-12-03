@@ -61,7 +61,25 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check Dependency Graph availability
+        id: dg
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          STATUS="$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H 'Accept: application/vnd.github+json' \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            "https://api.github.com/repos/${{ github.repository }}/dependency-graph/sbom")"
+          if [ "$STATUS" = "200" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::GitHub Dependency Graph is not enabled yet (HTTP $STATUS). Enable it at https://github.com/${{ github.repository }}/settings/security_analysis to activate PR Dependency Review."
+          fi
+
       - name: Run Dependency Review
+        if: steps.dg.outputs.enabled == 'true'
         uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4.9.0
         with:
           fail-on-severity: high

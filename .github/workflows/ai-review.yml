@@ -68,6 +68,10 @@ jobs:
           AI_REVIEW_MODEL: ${{ vars.AI_REVIEW_MODEL || 'step-5-preview' }}
         run: |
           set -euo pipefail
+          if [ ! -f scripts/ai-pr-review.py ]; then
+            echo "SKIP: scripts/ai-pr-review.py is not yet present on main (bootstrap PR)."
+            exit 0
+          fi
           python3 scripts/ai-pr-review.py \
             --repo "${{ github.repository }}" \
             --pr-number "${{ steps.target.outputs.pr_number }}" \
