@@ -194,7 +194,9 @@ pub struct DriverMetrics {
     pub last_latency_ms: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ts_rs::TS,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum TunnelRoute {
     Direct,
@@ -202,14 +204,14 @@ pub enum TunnelRoute {
     RestrictedLocalProxy,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct JumpHopRef {
     pub hop_id: String,
 }
 
 /// Opaque references only. Authentication material stays in the vault layer.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct JumpChain {
     #[serde(default)]
@@ -293,14 +295,14 @@ pub trait DataSourceDriver: Send + Sync {
     fn collect_metrics(&self) -> Result<DriverMetrics, AbiError>;
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct TableRef {
     pub schema: Option<String>,
     pub name: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "kebab-case")]
 pub enum TableKind {
     Table,
@@ -308,7 +310,7 @@ pub enum TableKind {
     MaterializedView,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct ColumnMetadata {
     pub name: String,
@@ -318,7 +320,7 @@ pub struct ColumnMetadata {
     pub default_value: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct TableMetadata {
     pub name: TableRef,
@@ -326,7 +328,7 @@ pub struct TableMetadata {
     pub columns: Vec<ColumnMetadata>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct PrimaryKeyMetadata {
     pub table: TableRef,
@@ -334,7 +336,7 @@ pub struct PrimaryKeyMetadata {
     pub columns: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReferentialAction {
     NoAction,
@@ -344,7 +346,7 @@ pub enum ReferentialAction {
     SetDefault,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct ForeignKeyMetadata {
     pub table: TableRef,
@@ -356,7 +358,7 @@ pub struct ForeignKeyMetadata {
     pub on_delete: ReferentialAction,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct IndexMetadata {
     pub table: TableRef,
@@ -465,7 +467,7 @@ pub struct SqlWrite {
     pub cancellation: CancellationToken,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct WriteReceipt {
     pub affected_rows: Option<u64>,

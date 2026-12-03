@@ -7,7 +7,10 @@ use std::task::{Poll, Waker};
 
 use serde::{Deserialize, Serialize};
 
-use crate::abi_traits::Capability;
+use crate::abi_traits::{
+    Capability, ForeignKeyMetadata, IndexMetadata, PrimaryKeyMetadata, TableMetadata, TunnelRoute,
+    WriteReceipt,
+};
 use crate::error::AbiError;
 
 /// Cloneable cooperative cancellation signal for bounded bridge operations.
@@ -141,7 +144,7 @@ impl CancellationToken {
 }
 
 /// Hard bounds for one streaming bridge operation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct StreamLimits {
     pub max_in_flight_bytes: u64,
@@ -212,10 +215,11 @@ impl StreamLimits {
 }
 
 /// Native binary payload. It is intentionally not JSON-serializable.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, ts_rs::TS)]
 pub struct BinaryChunk {
     pub sequence: u64,
     pub end_of_stream: bool,
+    #[ts(type = "Uint8Array")]
     pub payload: Vec<u8>,
 }
 
@@ -229,7 +233,7 @@ impl BinaryChunk {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct BridgeRequest<T> {
     pub protocol_version: u16,
@@ -237,14 +241,14 @@ pub struct BridgeRequest<T> {
     pub payload: T,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct BridgeResponse<T> {
     pub request_id: String,
     pub outcome: BridgeOutcome<T>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(tag = "status", content = "value", rename_all = "kebab-case")]
 pub enum BridgeOutcome<T> {
     Success(T),
@@ -252,7 +256,7 @@ pub enum BridgeOutcome<T> {
     Cancelled,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct BridgeError {
     pub code: String,
@@ -260,7 +264,9 @@ pub struct BridgeError {
     pub retryable: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ts_rs::TS,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum GeometryKind {
     Point,
@@ -274,7 +280,7 @@ pub enum GeometryKind {
 }
 
 /// Lightweight geometry summary. WKB is host-only and never serialized to JSON.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct GeometryRef {
     pub srid: Option<i32>,
@@ -283,6 +289,7 @@ pub struct GeometryRef {
     pub byte_len: u32,
     pub vertex_count: Option<u32>,
     #[serde(default, skip_serializing, skip_deserializing)]
+    #[ts(skip)]
     pub wkb: Option<Vec<u8>>,
 }
 
@@ -333,7 +340,7 @@ impl GeometryRef {
 }
 
 /// Recovery state for a write whose connection disappeared.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "kebab-case")]
 pub enum WriteRecoveryState {
     Confirmed,
@@ -342,7 +349,7 @@ pub enum WriteRecoveryState {
 }
 
 /// Permitted next step after a mobile interruption.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "kebab-case")]
 pub enum MobileRecoveryAction {
     ReadOnlyRefresh,
@@ -378,7 +385,9 @@ impl WriteRecoveryState {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ts_rs::TS,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum BuildProfile {
     DesktopDirect,
@@ -386,7 +395,9 @@ pub enum BuildProfile {
     MobileStore,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ts_rs::TS,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum DistributionChannel {
     WindowsExeMsi,
@@ -519,7 +530,7 @@ impl DistributionChannel {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "kebab-case")]
 pub enum CapabilityPolicy {
     Enabled,
@@ -528,7 +539,7 @@ pub enum CapabilityPolicy {
     SignedPackagesOnly,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "kebab-case")]
 pub enum FileAccessPolicy {
     UserSelectedAndSshDirectory,
@@ -539,14 +550,14 @@ pub enum FileAccessPolicy {
     UserSelected,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "kebab-case")]
 pub enum RemoteRuleUpdatePolicy {
     BundledOnly,
     AllowedAfterPolicyReview,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct ChannelManifest {
     pub channel: DistributionChannel,
@@ -662,4 +673,121 @@ impl ProfileCapabilityMatrix {
     pub fn set(profile: BuildProfile) -> BTreeSet<Capability> {
         Self::capabilities(profile).iter().copied().collect()
     }
+}
+
+/// Opaque pagination input for large columnar result sets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct PageRequest {
+    pub stream_id: u64,
+    pub page_size: u32,
+    #[ts(type = "Uint8Array | null")]
+    pub continuation: Option<Vec<u8>>,
+}
+
+impl PageRequest {
+    pub fn validate(&self) -> Result<(), AbiError> {
+        if self.page_size == 0 || self.page_size > 10_000 {
+            return Err(AbiError::invalid(
+                "page-size",
+                "must be between 1 and 10000 rows",
+            ));
+        }
+        crate::abi_traits::validate_continuation_bytes(&self.continuation)
+    }
+}
+
+/// Bounded terminal output request. The mock emits one frame at a time so a
+/// slow consumer applies backpressure instead of accumulating an unbounded buffer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct TerminalStreamRequest {
+    pub stream_id: u64,
+    pub chunks: u32,
+    pub chunk_bytes: u32,
+    pub interval_ms: u32,
+}
+
+impl TerminalStreamRequest {
+    pub fn validate(&self) -> Result<(), AbiError> {
+        if self.chunks == 0 {
+            return Err(AbiError::invalid("chunks", "must be greater than zero"));
+        }
+        if self.chunk_bytes == 0 || self.chunk_bytes > 64 * 1024 {
+            return Err(AbiError::invalid(
+                "chunk-bytes",
+                "must be between 1 byte and 64 KiB",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "kebab-case")]
+pub enum TunnelHopStatus {
+    Pending,
+    Connecting,
+    Connected,
+    Failed,
+}
+
+/// Credential-free state for one hop in a jump chain.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct TunnelHopState {
+    pub hop_id: String,
+    pub host: String,
+    pub port: u16,
+    pub status: TunnelHopStatus,
+    pub latency_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct TunnelState {
+    pub chain_id: String,
+    pub route: TunnelRoute,
+    pub hops: Vec<TunnelHopState>,
+    pub connected: bool,
+    pub last_error: Option<BridgeError>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct TunnelStateRequest {
+    pub chain_id: String,
+}
+
+/// Aggregate ER metadata for one schema. Foreign keys and indexes remain
+/// separate tables so the frontend can build multiple diagrams without guessing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ErMetadata {
+    pub tables: Vec<TableMetadata>,
+    pub primary_keys: Vec<PrimaryKeyMetadata>,
+    pub foreign_keys: Vec<ForeignKeyMetadata>,
+    pub indexes: Vec<IndexMetadata>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ErMetadataRequest {
+    pub schema: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct MobileReconnectRequest {
+    pub data_source_id: String,
+    pub had_in_flight_write: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct MobileReconnectResult {
+    pub transport_connected: bool,
+    pub receipt: Option<WriteReceipt>,
+    pub recovery_action: MobileRecoveryAction,
+    pub automatic_write_replay: bool,
 }

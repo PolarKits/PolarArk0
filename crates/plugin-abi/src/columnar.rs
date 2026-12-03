@@ -31,7 +31,7 @@ pub enum ColumnarError {
     WkbNotAllowed,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, ts_rs::TS)]
 pub enum ColumnType {
     Null,
     Boolean,
@@ -71,14 +71,14 @@ impl ColumnType {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, ts_rs::TS)]
 pub enum ColumnValue {
     Null,
     Boolean(bool),
     Int64(i64),
     Float64(f64),
     Utf8(String),
-    Binary(Vec<u8>),
+    Binary(#[ts(type = "Uint8Array")] Vec<u8>),
     GeometrySummary(GeometryRef),
 }
 
@@ -96,7 +96,7 @@ impl ColumnValue {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, ts_rs::TS)]
 pub struct Column {
     pub name: String,
     pub value_type: ColumnType,
@@ -123,6 +123,13 @@ impl Column {
                     "column `{name}` contains a value that does not match {value_type:?}"
                 )));
             }
+            if let ColumnValue::Float64(value) = value
+                && !value.is_finite()
+            {
+                return Err(ColumnarError::InvalidData(
+                    "Float64 values must be finite".into(),
+                ));
+            }
         }
         Ok(Self {
             name,
@@ -132,9 +139,9 @@ impl Column {
     }
 }
 
-/// Minimal versioned internal columnar page. Layout version 1 is local to this
-/// M0 implementation and is not a frozen cross-version byte contract.
-#[derive(Clone, Debug, PartialEq)]
+/// Minimal versioned internal columnar page. Layout version 1 is frozen by
+/// the shared Rust/TypeScript Golden Fixtures.
+#[derive(Clone, Debug, PartialEq, ts_rs::TS)]
 pub struct ColumnarPage {
     pub layout_version: u16,
     pub row_count: u32,
@@ -187,6 +194,13 @@ impl ColumnarPage {
                         "column `{}` contains a value that does not match {:?}",
                         column.name, column.value_type
                     )));
+                }
+                if let ColumnValue::Float64(value) = value
+                    && !value.is_finite()
+                {
+                    return Err(ColumnarError::InvalidData(
+                        "Float64 values must be finite".into(),
+                    ));
                 }
             }
             if !names.insert(column.name.clone()) {

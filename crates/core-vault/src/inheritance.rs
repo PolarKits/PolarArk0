@@ -3,7 +3,7 @@ use crate::{
     model::*,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, ts_rs::TS)]
 pub struct ResolvedField<T> {
     pub value: Option<T>,
     pub source: Option<Id>,
@@ -11,7 +11,7 @@ pub struct ResolvedField<T> {
     pub disabled: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, ts_rs::TS)]
 pub struct EffectivePolicy {
     pub jump_chain: ResolvedField<Vec<JumpHop>>,
     pub credential_ref: ResolvedField<Id>,

@@ -1,0 +1,93 @@
+{
+  "layoutVersion": 1,
+  "frames": [
+    {
+      "name": "columnar-mixed-values",
+      "hex": "504b42460100010300000000002000f4000000050000000000200000080000000300000000000000504b4350010003000000060000000200000069640201000000020100000000002000ffffffffffffdfff040000006e616d6504010000000405000000616c70686102000000ceb20600000061637469766501010000000001000105000000726174696f030100000004000000000000e03f000000000000f4bf070000007061796c6f61640501000000040300000000ff01000000000800000067656f6d657472790601000000020001e61000000100000000000024400000000000003440000000000000244000000000000034402000000001010000000700000000000000",
+      "expected": {
+        "protocol_version": 1,
+        "stream_id": "9007199254740995",
+        "payload": {
+          "kind": "columnar",
+          "value": {
+            "sequence": "9007199254740997",
+            "end_of_stream": false,
+            "next_continuation": [3, 0, 0, 0, 0, 0, 0, 0],
+            "page": {
+              "layout_version": 1,
+              "row_count": 3,
+              "columns": [
+                {
+                  "name": "id",
+                  "value_type": "Int64",
+                  "values": [{ "Int64": "9007199254740993" }, "Null", { "Int64": "-9007199254740993" }]
+                },
+                {
+                  "name": "name",
+                  "value_type": "Utf8",
+                  "values": [{ "Utf8": "alpha" }, { "Utf8": "β" }, "Null"]
+                },
+                {
+                  "name": "active",
+                  "value_type": "Boolean",
+                  "values": [{ "Boolean": true }, { "Boolean": false }, { "Boolean": true }]
+                },
+                {
+                  "name": "ratio",
+                  "value_type": "Float64",
+                  "values": [{ "Float64": 0.5 }, { "Float64": -1.25 }, "Null"]
+                },
+                {
+                  "name": "payload",
+                  "value_type": "Binary",
+                  "values": [{ "Binary": [0, 255, 1] }, { "Binary": [] }, "Null"]
+                },
+                {
+                  "name": "geometry",
+                  "value_type": "GeometrySummary",
+                  "values": [
+                    {
+                      "GeometrySummary": {
+                        "srid": 4326,
+                        "kind": "point",
+                        "bbox": [10.0, 20.0, 10.0, 20.0],
+                        "byte-len": 32,
+                        "vertex-count": 1
+                      }
+                    },
+                    "Null",
+                    {
+                      "GeometrySummary": {
+                        "srid": null,
+                        "kind": "unknown",
+                        "bbox": null,
+                        "byte-len": 0,
+                        "vertex-count": null
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "binary-terminal-chunk",
+      "hex": "504b424601000207000000000020000f00000009000000000020000100ff0d0a504b",
+      "expected": {
+        "protocol_version": 1,
+        "stream_id": "9007199254740999",
+        "payload": {
+          "kind": "binary",
+          "value": {
+            "sequence": "9007199254741001",
+            "end_of_stream": true,
+            "payload": [0, 255, 13, 10, 80, 75]
+          }
+        }
+      }
+    }
+  ]
+}
