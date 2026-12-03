@@ -1,5 +1,5 @@
 # PolarArk core-crypto immutable v1 test fixtures.
-# These values are test data only and are loaded at runtime by tests/vectors.rs.
+# These values are test data only and are loaded by the crypto tests.
 
 secret_key_hex=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
 salt_hex=202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
@@ -42,3 +42,12 @@ x25519_alice_public_hex=8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98e
 x25519_bob_secret_hex=5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb
 x25519_bob_public_hex=de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f
 x25519_shared_hex=4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742
+
+# Crockford Base32 boundary known-answer tests.
+base32_empty_expected=
+base32_1_input_hex=66
+base32_1_expected=CR
+base32_2_input_hex=666f
+base32_2_expected=CSQG
+base32_6_input_hex=666f6f626172
+base32_6_expected=CSQPYRK1E8

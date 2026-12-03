@@ -278,6 +278,72 @@ mod tests {
         }
     }
 
+    fn fixture_value<'a>(fixtures: &'a str, key: &str) -> &'a str {
+        fixtures
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .find_map(|line| {
+                let (candidate, value) = line.split_once('=')?;
+                (candidate == key).then_some(value)
+            })
+            .unwrap_or_else(|| panic!("missing fixture key: {key}"))
+    }
+
+    fn fixture_hex(fixtures: &str, key: &str) -> Vec<u8> {
+        fixture_value(fixtures, key)
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| {
+                let high = (pair[0] as char).to_digit(16).unwrap();
+                let low = (pair[1] as char).to_digit(16).unwrap();
+                ((high << 4) | low) as u8
+            })
+            .collect()
+    }
+
+    fn fixture_array<const N: usize>(fixtures: &str, key: &str) -> [u8; N] {
+        fixture_hex(fixtures, key)
+            .try_into()
+            .unwrap_or_else(|_| panic!("fixture key {key} must contain exactly {N} bytes"))
+    }
+
+    #[test]
+    fn fixed_xchacha20_poly1305_encryption_vector() {
+        let fixtures = include_str!("../tests/fixtures/crypto-vectors-v1.txt");
+        let envelope = seal_with_nonce(
+            &fixture_array(fixtures, "xchacha_key_hex"),
+            fixture_value(fixtures, "envelope_aad").as_bytes(),
+            fixture_value(fixtures, "xchacha_plaintext").as_bytes(),
+            CipherSuite::XChaCha20Poly1305,
+            fixture_array(fixtures, "xchacha_nonce_hex"),
+        )
+        .unwrap();
+        assert_eq!(
+            envelope.ciphertext,
+            fixture_hex(fixtures, "xchacha_ciphertext_hex")
+        );
+    }
+
+    #[test]
+    fn fixed_aes256_gcm_expanded_nonce_encryption_vector() {
+        let fixtures = include_str!("../tests/fixtures/crypto-vectors-v1.txt");
+        let envelope = seal_with_nonce(
+            &fixture_array(fixtures, "aes_key_hex"),
+            fixture_value(fixtures, "envelope_aad").as_bytes(),
+            fixture_value(fixtures, "aes_plaintext").as_bytes(),
+            CipherSuite::Aes256Gcm,
+            fixture_array(fixtures, "aes_nonce_hex"),
+        )
+        .unwrap();
+        assert_eq!(
+            envelope.ciphertext,
+            fixture_hex(fixtures, "aes_ciphertext_hex")
+        );
+    }
+
     #[test]
     fn both_suites_round_trip_nonempty_and_empty_plaintext() {
         let key = rand::random::<[u8; 32]>();

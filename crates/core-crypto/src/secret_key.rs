@@ -115,7 +115,14 @@ fn validate_recovery_card_version(prefix: &str) -> Result<(), CryptoError> {
     {
         return Err(CryptoError::InvalidRecoveryCard);
     }
-    let version = prefix[2..]
+    let version_text = &prefix[2..];
+    if version_text.is_empty() || !version_text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(CryptoError::InvalidRecoveryCard);
+    }
+    if version_text.len() > 1 && version_text.as_bytes()[0] == b'0' {
+        return Err(CryptoError::InvalidRecoveryCard);
+    }
+    let version = version_text
         .parse::<u8>()
         .map_err(|_| CryptoError::InvalidRecoveryCard)?;
     if version != RECOVERY_CARD_VERSION {
@@ -185,8 +192,53 @@ fn decode_char(byte: u8) -> Result<u8, CryptoError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SecretKey, decode_base32};
+    use super::{SecretKey, decode_base32, encode_base32};
     use crate::CryptoError;
+
+    fn fixture_value<'a>(fixtures: &'a str, key: &str) -> &'a str {
+        fixtures
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .find_map(|line| {
+                let (candidate, value) = line.split_once('=')?;
+                (candidate == key).then_some(value)
+            })
+            .unwrap_or_else(|| panic!("missing fixture key: {key}"))
+    }
+
+    fn decode_hex(encoded: &str) -> Vec<u8> {
+        encoded
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| {
+                let high = (pair[0] as char).to_digit(16).unwrap();
+                let low = (pair[1] as char).to_digit(16).unwrap();
+                ((high << 4) | low) as u8
+            })
+            .collect()
+    }
+
+    #[test]
+    fn base32_boundary_vectors() {
+        let fixtures = include_str!("../tests/fixtures/crypto-vectors-v1.txt");
+        assert_eq!(
+            encode_base32(b""),
+            fixture_value(fixtures, "base32_empty_expected")
+        );
+        for (input_key, expected_key) in [
+            ("base32_1_input_hex", "base32_1_expected"),
+            ("base32_2_input_hex", "base32_2_expected"),
+            ("base32_6_input_hex", "base32_6_expected"),
+        ] {
+            let input = decode_hex(fixture_value(fixtures, input_key));
+            let expected = fixture_value(fixtures, expected_key);
+            assert_eq!(encode_base32(&input), expected);
+            assert_eq!(decode_base32(expected).unwrap(), input);
+        }
+    }
 
     #[test]
     fn recovery_card_round_trips_and_redacts_debug() {
@@ -218,6 +270,12 @@ mod tests {
             SecretKey::from_recovery_card(&format!("SK2{}", &card[3..])),
             Err(CryptoError::UnsupportedRecoveryCardVersion(2))
         ));
+        for prefix in ["SK01", "SK00", "SK+1"] {
+            assert!(matches!(
+                SecretKey::from_recovery_card(&format!("{prefix}{}", &card[3..])),
+                Err(CryptoError::InvalidRecoveryCard)
+            ));
+        }
         assert!(SecretKey::from_recovery_card(&format!("XX{}", &card[2..])).is_err());
         let mut ambiguous = card.chars().collect::<Vec<_>>();
         ambiguous[4] = 'O';
