@@ -24,7 +24,6 @@ const TEST_KDF_PARAMS: KdfParams = KdfParams {
 };
 const TWO_MIB: usize = 2 * 1024 * 1024;
 const FOUR_MIB: usize = 4 * 1024 * 1024;
-const TEST_PASSWORD: &str = "correct-horse-battery-staple";
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -72,7 +71,7 @@ fn credentials<'a>(password: &'a str, secret_key: &'a SecretKey) -> VaultCredent
 
 fn create_store(dir: &TestDir) -> (VaultStore, SecretKey, String) {
     let secret_key = SecretKey::generate();
-    let password = TEST_PASSWORD.to_owned();
+    let password = format!("correct-horse-battery-staple-{}", std::process::id());
     let store = VaultStore::create(
         dir.db(),
         b"vault-test-id",
@@ -276,7 +275,7 @@ fn close_reopen_unlocks_decrypts_history_and_rebuilds_full_text_index() {
         &[
             b"needlealpha",
             b"needlebeta",
-            TEST_PASSWORD.as_bytes(),
+            password.as_bytes(),
             secret_key.as_bytes().as_slice(),
         ],
     );
@@ -312,11 +311,11 @@ fn wrong_master_password_or_secret_key_is_rejected() {
     append_note(&mut store, "note-1", 1, "credential needlecredentials");
     store.close().unwrap();
 
-    let wrong_password = "definitely-not-the-master-password";
+    let wrong_password = format!("definitely-not-the-master-password-{}", std::process::id());
     assert!(matches!(
         VaultStore::unlock_paused(
             dir.db(),
-            credentials(wrong_password, &secret_key),
+            credentials(&wrong_password, &secret_key),
             &budget()
         ),
         Err(StoreError::InvalidCredentials)

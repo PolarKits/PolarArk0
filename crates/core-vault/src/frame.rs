@@ -154,14 +154,20 @@ impl EnvelopeFrame {
         }
         let cipher_suite =
             CipherSuite::from_id(bytes[10]).ok_or(FrameError::UnsupportedCipherSuite(bytes[10]))?;
-        let mut schema_bytes = [0_u8; 4];
-        schema_bytes.copy_from_slice(&bytes[11..15]);
-        let schema_version = u32::from_be_bytes(schema_bytes);
-        let mut nonce = [0_u8; 24];
-        nonce.copy_from_slice(&bytes[15..39]);
-        let mut length_bytes = [0_u8; 8];
-        length_bytes.copy_from_slice(&bytes[39..47]);
-        let ciphertext_len = u64::from_be_bytes(length_bytes);
+        let schema_version =
+            u32::from_be_bytes(bytes[11..15].try_into().map_err(|_| FrameError::TooShort {
+                expected: FRAME_HEADER_BYTES,
+                actual: bytes.len(),
+            })?);
+        let nonce = <[u8; 24]>::try_from(&bytes[15..39]).map_err(|_| FrameError::TooShort {
+            expected: FRAME_HEADER_BYTES,
+            actual: bytes.len(),
+        })?;
+        let ciphertext_len =
+            u64::from_be_bytes(bytes[39..47].try_into().map_err(|_| FrameError::TooShort {
+                expected: FRAME_HEADER_BYTES,
+                actual: bytes.len(),
+            })?);
 
         if ciphertext_len < AEAD_TAG_BYTES as u64 {
             return Err(FrameError::CiphertextTooShort(ciphertext_len));

@@ -1733,9 +1733,9 @@ mod tests {
     fn failed_fts_batch_rolls_back_rows_and_cursor() {
         let dir = TestDir::new("fts-failure");
         let secret_key = SecretKey::generate();
-        let password = "unit-test-password";
+        let password = format!("unit-test-password-{}", std::process::id());
         let credentials = super::VaultCredentials {
-            master_password: password,
+            master_password: &password,
             secret_key: &secret_key,
         };
         let kdf = KdfParams {
@@ -1761,7 +1761,7 @@ mod tests {
         let mut store = super::VaultStore::unlock_paused(
             dir.db(),
             super::VaultCredentials {
-                master_password: password,
+                master_password: &password,
                 secret_key: &secret_key,
             },
             &budget,
