@@ -17,12 +17,16 @@ $ bash scripts/verify-gate.sh
 （请粘贴实际命令退出码与关键测试通过摘要）
 ```
 
-## 跨模型独立只读审查记录
-- **Reviewer 模型与上下文**：独立只读审查会话
-- **绑定 PR HEAD SHA**：`<40-char commit sha>`（任何新增提交后旧审查自动失效）
-- **审查结论**：`PENDING` / `PASS`
+## 独立只读审查记录
+- 审查模型与会话：
+- 当前 PR HEAD SHA：
+- 结论与未解决问题：
+- 验证证据或审查链接：
 
-## 高风险路径与 UI 视觉 Diff 放行确认（供 `@janssenkm`）
-- 是否涉及受保护或高风险路径（`core-crypto`、`core-vault`、`baselines/`、`plugins/`、受保护治理/CI 文件、新页面或 UI 视觉基线变更）：`否` / `是`
-- 绑定放行指令（由 `@janssenkm` 在 PR 评论或 Review 中给出）：`APPROVE-HEAD: <40-char-commit-sha>`
-- `@janssenkm` 确认状态：`N/A（低风险常规变更）` / `PENDING` / `APPROVED`（受保护路径须同步加挂 `approved:protected` 标签并关联 `ADR-<n>`）
+常规变更需要一路独立审查。高风险路径需要两个不同模型对同一 HEAD 给出通过结论，由编排器发布治理标记。
+
+## 方向决策与受保护文件
+- 方向决策及关联 ADR：
+- 保护路径与所需人工放行：
+
+涉及方向决策的变更保持 Draft。受保护文件由维护者本人对最终 HEAD 完成放行。

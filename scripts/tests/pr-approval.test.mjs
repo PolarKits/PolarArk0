@@ -249,7 +249,7 @@ describe("check-pr-approval", () => {
     });
     assert.equal(res.status, 0);
     assert.match(res.stdout, /AI cross-review PASS/);
-    assert.match(res.stdout, /maintainer-posted marker/);
+    assert.match(res.stdout, /marker under the maintainer account/);
   });
 
   it("accepts a complete AI cross-review marker in an eligible maintainer PR review", () => {
@@ -334,8 +334,20 @@ describe("check-pr-approval", () => {
     assert.match(res.stderr, /no AI-CROSS-REVIEW-PASS marker posted by the maintainer/);
   });
 
-  it("rejects AI cross-review markers missing GLM or GptPlus", () => {
-    for (const reviewers of ["GptPlus", "GLM"]) {
+  it("accepts two distinct review models without fixed provider names", () => {
+    const res = runCheck({
+      paths: ["crates/core-vault/src/storage.rs"],
+      prData: { title: "feat(vault): update storage", body: "", labels: [] },
+      comments: [
+        { user: { login: "janssenkm" }, body: crossReviewMarker({ reviewers: "Model A, Model B" }) },
+      ],
+    });
+    assert.equal(res.status, 0);
+    assert.match(res.stdout, /AI cross-review PASS/);
+  });
+
+  it("rejects an AI cross-review marker with fewer than two distinct models", () => {
+    for (const reviewers of ["", "GptPlus", "GLM", "Model A, model  a", "Model B, "]) {
       const res = runCheck({
         paths: ["crates/core-crypto/src/kdf.rs"],
         prData: { title: "feat(crypto): implement 2SKD", body: "", labels: [] },
@@ -344,7 +356,7 @@ describe("check-pr-approval", () => {
         ],
       });
       assert.equal(res.status, 1, `${reviewers} must be rejected`);
-      assert.match(res.stderr, /must include both GptPlus and GLM/);
+      assert.match(res.stderr, /at least two distinct models/);
     }
   });
 

@@ -1,37 +1,29 @@
 # PolarArk 自动化开发与协作流程
 
-> 本项目采用**单人类维护者（`@janssenkm`）把控方向、高风险与 UI，AI 工具主力完成拆解、编码、测试与跨模型独立只读审查**的工程协作模式。架构同时保持对标准 GitHub Collaborator 协作的兼容。
+> 单人类维护者 `@janssenkm` 把控技术与产品方向。AI 编排器驱动 Issue、隔离开发、独立审查、验证和合并。
 
 ---
 
-## 一、角色分工与诚实制衡原则
+## 一、角色分工与放行证据
 
-由于仓库当前以单一 GitHub 维护者账户（`@janssenkm`）运作，流程中**不虚构多名 GitHub 人工账户互相审批**，而是通过“技术门禁阻断 + 跨模型独立只读审查绑定 Commit SHA + 受保护文件与 UI 人工显式放行、高风险路径 AI 交叉审查后由维护者发布放行标记”实现可追溯的工程制衡：
+1. **维护者**决定未获授权的依赖扩展、技术栈、治理和重大产品方向，亲自放行受保护文件，并完成实机里程碑验收。一般纠偏通过 `type:feedback` 进入后续计划。
+2. **编排器**拆解里程碑 Issue，先冻结 `crates/plugin-abi` 契约，再按依赖顺序领取 `status:ready` Issue，先检查待处理反馈。每个 Issue 由一个实现会话写入对应 worktree。遇到需要方向决策的变更时，保留该 PR 的 Draft 状态，继续验证和推进其他 Issue。
+3. **实现者**按 Issue 范围编码并运行 `bash scripts/verify-gate.sh`，记录命令、退出码与关键输出。
+4. **审查者**在与实现者隔离的只读会话中审查 Issue 验收项、当前 diff 和测试证据，输出模型、40 位 HEAD SHA、`PASS` 或 `BLOCK` 及按严重程度记录的问题。常规 PR 用一路审查，高风险路径用两个不同模型独立审查同一 HEAD。阻断问题返工后交回独立会话复审。超时、空回复及主会话自评均不能作为独立通过结果。
+5. **发布与合并**由编排器在 PR 留下当前 HEAD 的真实审查摘要，注明由自动化发布。常规审查由编排器核验。高风险路径另外使用下述标记触发 GitHub 治理检查。受保护路径走维护者的独立放行流程。
 
-1. **人类维护者（`@janssenkm`）**：
-   - 把控产品定位与优先级、随时通过 `type:feedback` Issue 纠偏；
-   - **必须由人类确认放行的边界**：修改受保护治理/CI/依赖文件（`type:adr` Issue）、新页面契约与 UI 视觉基线 Diff 变更，以及每个里程碑关闭前的实机验收；高风险路径 PR（`core-crypto`、Vault 存储格式、规则/插件签名、M7 修复执行逻辑）在 ADR-6 启用后改由 AI 交叉审查放行（见第 4 条），但放行标记仍须由维护者本人发布，最终合并由维护者执行。
-2. **协调与规划（Orchestrator）**：
-   - 拆解里程碑 Issue、冻结 `crates/plugin-abi` 契约、按依赖顺序派发 `status:ready` 任务，并在领取新任务前优先检查未关闭的 `type:feedback` Issue。
-3. **开发实现（Worker）**：
-   - 必须通过 `bash scripts/new-worktree.sh issue-<n>` 在独立分支与独立 worktree 中开发，禁止多会话共享工作目录；
-   - 仅修改 Issue `Scope` 允许的目录与文件，补充边界/异常测试用例并跑通 `bash scripts/verify-gate.sh`。
-4. **独立只读审查（Reviewer — 跨模型隔离会话）**：
-   - 审查智能体必须使用**与实现者隔离的独立会话/不同模型**（例如实现阶段与审查阶段分别交叉调用 `codex-plus` / `mmx` / 独立只读审查上下文），以只读方式审查 PR Diff、Issue 验收条件与测试证据；
-   - **绑定最终 HEAD SHA**：PR 审查意见必须写明所审的 40 位 Commit SHA；只要分支发生任何新提交（包括追加提交或 rebase），原有 AI 审查结论与批准**自动失效**，必须针对新 HEAD 重新审查。
-   - **分级放行（ADR-6）**：常规 PR 由 GptPlus 或 GptTeam 独立只读审查，绑定当前 40 位 HEAD SHA 输出 `PASS`，可代审代批，审查中的 P0/P1 必须处理；高风险 PR 由 GptPlus 主审、GLM 对抗审查，双方交叉辩论后针对同一 40 位 HEAD SHA 均输出 `PASS` 且无 P0/P1，再由 `@janssenkm` 在 PR 评论或 Review 中发布 `AI-CROSS-REVIEW-PASS: <40-char-sha>` 标记（格式见本节末）。该标记只替代高风险路径的 `APPROVE-HEAD`，不能替代受保护文件的人工 `approved:protected` 标签与 `APPROVE-HEAD`；最终合并由维护者执行。
+### 高风险 PR 审查标记
 
-### AI 交叉审查批准标记
-高风险 PR 的双方审查通过后，由 `@janssenkm` 在单条 PR issue comment 或 review 中发布完整标记；维护者须先核对双方针对当前 HEAD 的 `PASS` 结论，审查意见保留在 PR 中备查。
+两路审查均对当前 HEAD 给出 `PASS` 且无未解决 P0/P1 后，编排器使用维护者账户发布一条 PR 评论。填写实际使用的两个不同模型标识，并在同一评论保留双方的结论与证据。
 
 ```text
 <!-- polarark-ai-cross-review-pass -->
 AI-CROSS-REVIEW-PASS: <40-hex-sha>
-Reviewers: GptPlus, GLM
+Reviewers: <实际模型 A>, <实际模型 B>
 P0-P1: none
 ```
 
-缺少 HTML 标记、SHA 或任一字段，缺少 GptPlus 或 GLM 任一方，`P0-P1` 不为 `none`，发布者不是 `@janssenkm`，SHA 与当前 HEAD 不一致，或字段拆分布在多条评论中，门禁一律拒绝；若标记发布在 PR review 中，review 的 `state` 不是 `APPROVED` 或 `COMMENTED`（例如 `REQUEST_CHANGES`、`DISMISSED`、`PENDING`）时同样拒绝。门禁校验发布账号、字段与 SHA，不校验 AI 审查过程本身。
+治理检查核对发布账号、当前 HEAD、单条记录中的完整字段与至少两个不同的模型名称。以正式 PR review 作为已有证据时，其状态须为 `APPROVED` 或 `COMMENTED`。相同账号的人工操作与代理操作在 GitHub 上共享身份。编排器只发自动化审查记录，`approved:protected` 和 `APPROVE-HEAD` 留给维护者本人。
 
 ---
 
@@ -65,27 +57,23 @@ P0-P1: none
 
 1. **建单与规格校验**：按 `.github/ISSUE_TEMPLATE/` 创建 GitHub Issue；`.github/workflows/issue-guard.yml` 自动校验必填段落、标题规范、`open` 里程碑与原生 `blocked_by` 依赖互斥，通过后自动打上 `status:ready` 标签。外部贡献者提交的 Issue 须经维护者在核对/补全规格后评论 `/adopt` 显式采纳，方可进入 `status:ready`。
 2. **优先消化反馈**：领取任何新任务前，先执行 `gh issue list --label type:feedback --state open`，优先消化挂起的 `type:feedback` Issue；不强行粗暴中断已进入收尾的分支。
-3. **隔离开发与本地门禁**：
-   - 运行 `bash scripts/new-worktree.sh issue-<n>` 创建隔离工作区与 `.scratch/issues/<n>/`；
-   - 提交前自动执行 `.githooks/pre-commit`（路径白名单、禁止依赖、零占位符扫描、`rustfmt`、`clippy -D warnings`、`cargo test`、Node 测试）与 `.githooks/commit-msg`（硬禁 `Claude`/`Anthropic` 署名、强制 `janssenkm` 使用 `@users.noreply.github.com` 隐私邮箱）。
-4. **PR、CI 与分级合并**：
-   - 提交 PR，正文按 `.github/PULL_REQUEST_TEMPLATE.md` 填写未加反引号的 `Closes #<n>` 与 `bash scripts/verify-gate.sh` 真实输出；
-   - 第三方 GitHub Actions 尽量固定完整 40 位 Commit SHA，普通 PR 与外部 Fork PR 均在低权限 runner 上运行且不暴露发布/商店签名凭据（外部贡献规范见 `.github/CONTRIBUTING.md` 与 `.github/SECURITY.md`）；
-   - **常规任务 / Bug PR**：等待确定性 GitHub CI 门禁（`CI & Commit Guard`、`MSRV 1.100.1`、`RustSec Audit`、`Trusted Governance Approval` / `polarark/governance-approval`，以及稳定后的 `Dependency Review`）全绿，由 GptPlus 或 GptTeam 独立只读审查并绑定当前 HEAD SHA 输出 `PASS`，可代审代批 → 由 `@janssenkm` 采用 Squash Merge 合入 `main` 并清理临时 worktree 与 `.scratch/issues/<n>/`。
-   - **安全套件与 `Step-5-preview` 只读审查**：仓库已启用 Secret Scanning、Push Protection、Dependabot（3 天冷却期与周分组更新，`.github/dependabot.yml`）、CodeQL（`rust` / `actions`，`.github/workflows/codeql.yml`）与 fail-closed 的 PR `Dependency Review`；同时可通过仓库 Secret `STEPFUN_API_KEY` 触发咨询性的 `AI Code Review (Step-5-preview)`（`.github/workflows/ai-review.yml`，不列入 `protect-main` 必需检查，避免外部模型波动锁死合入）：同仓 PR 自动运行，外部 Fork PR 须由 `@janssenkm` 评论 `/ai-review` 且仅检出受信任 `main` 脚本读取只读 Diff，外发前由 `scripts/ai-pr-review.py` 执行本地敏感凭据与邮箱脱敏，AI 仅输出绑定当前 HEAD SHA 的审查建议，无合入或打标权限。
-   - **受保护与高风险路径 PR**（`.github/CODEOWNERS` 与 `scripts/lib/path_policy.py` 标记的受保护治理/CI/许可/工作区配置，以及 `crates/core-crypto/`、`crates/core-vault/`、`baselines/`、`plugins/` 等高风险路径，或新页面/UI 基线变更）：由运行在受信任 `main` 分支的只读工作流 `.github/workflows/governance-guard.yml`（`workflow_run` 监听 `PolarArk CI Gate` + `issue_comment`）通过 GitHub REST API 定位目标为 `main` 的 PR 与当前 HEAD，校验变更路径、存在性已核验的 `ADR-<n>`、`approved:protected` 标签、维护者绑定当前 40 位 HEAD SHA 的 `APPROVE-HEAD: <40-char-sha>` 指令或完整 AI 交叉审查标记，并向 HEAD 写入 `polarark/governance-approval` Commit Status；工作流只检出 `main` 可信脚本，绝不执行 PR 代码，`ci.yml` 不再包含 PR 自身审批步骤，`pull_request.types` 仅保留 `opened` / `synchronize` / `reopened`。
-   - **受保护文件优先规则**：只要 PR 触及受保护文件，就必须由 `@janssenkm` 人工添加 `approved:protected` 并给出 `APPROVE-HEAD`，同时满足有效 ADR 要求；AI 交叉审查标记不能替代。标签变更与 PR 编辑不触发 `ci.yml`，加标签后的重评由维护者发布 `APPROVE-HEAD:` 或 `AI-CROSS-REVIEW-PASS:` 评论触发。
-   - **启用与合并后检查**：ADR-6 合并、`governance-guard` 在真实 PR 上运行成功、维护者将 `polarark/governance-approval` 加入 `protect-main` 必需检查，三项全部满足后才启用高风险 PR 的 AI 代批；此前高风险路径仍由 `@janssenkm` 以 `APPROVE-HEAD` 放行。任何新提交使旧审查、旧标记与旧 `APPROVE-HEAD` 失效，最终合并均由 `@janssenkm` 执行。
+3. **隔离开发与本地门禁**
+   - 执行 `git fetch origin`，再运行 `bash scripts/new-worktree.sh issue-<n> origin/main`。从脚本输出的目录工作，保留 Issue 的 `.scratch/issues/<n>/` 验证记录。
+   - 提交前运行项目钩子。预提交门禁校验路径、依赖、占位实现、格式、lint 和测试，提交消息钩子校验归因和邮箱隐私。
+4. **PR、CI 和合并**
+   - 每个 Issue 建一个 PR，正文填写未加反引号的 `Closes #<n>` 与实际验证证据。评估根目录及子目录的依赖清单和锁文件。按已经接受的 Issue 或 ADR 判断新增依赖是否在授权范围内。
+   - GitHub 的必需检查为 `CI & Commit Guard`、`MSRV 1.100.1`、`RustSec Audit`、`Dependency Review` 和 `polarark/governance-approval`。安全套件同时运行 Secret Scanning、Push Protection、Dependabot（3 天冷却期与周分组更新）和 CodeQL。第三方 Actions 尽量固定完整提交 SHA，PR 在低权限 runner 上运行，发布凭据仅用于受信任的发布流程。外部 Fork 按 [贡献规范](../../.github/CONTRIBUTING.md) 处理。
+   - `governance-guard` 从受信任的 `main` 检出脚本，读取 PR 元数据并向当前 HEAD 写入治理状态。受保护文件必须关联有效 ADR，由维护者亲自加 `approved:protected` 标签并发布对应 HEAD 的 `APPROVE-HEAD` 评论触发重评。
+   - 编排器核对最终 HEAD 的独立审查结果、方向授权和必需检查，随后执行 `gh pr merge <PR> --squash --match-head-commit <reviewed-sha>`。分支因主线更新而重新提交时，对新 HEAD 重跑验证与独立审查。
+   - 收到合并结果后，保留所需证据，检查 worktree 有无未提交工作，再清理对应 scratch、worktree 和本地分支。
 
 ---
 
 ## 四、UI 轻量化把关机制（减少人类重复介入）
 
-为让人类维护者无需逐行看前端代码，同时避免 UI 失控或擅自大改版面：
-
-1. **页面契约先行**：每个核心界面在对应 UI Issue 中先明确路由入口、状态集合（`loading` / `empty` / `error` / `success`）、断点与核心交互，禁止无关文件格式化或未授权全站重设计；
-2. **视觉 Diff 差异优先**：涉及前端界面/样式变更的 PR（自 M1 集成 `apps/ui` 起接入）应在 CI/测试环境固定视口（桌面/窄屏）与深色主题生成截图差异；
-3. **固定人类审查点**：常规 UI Bug 修复与组件微调由跨模型审查 + 截图对比自治完成；**仅当新增核心页面、修改全局视觉基线或调整关键交互路径时**，请求 `@janssenkm` 查看截图 Diff 并确认。
+1. 核心界面 Issue 先明确路由、`loading`、`empty`、`error`、`success` 状态、断点和关键交互。
+2. 涉及界面变更的 PR 自 M1 集成 `apps/ui` 后在桌面和窄屏视口、深色主题下生成截图差异，供独立审查使用。
+3. 新核心页面或重大交互方向由维护者确认方案。现有契约内的修复、样式迭代和截图基线更新按相应风险等级审查。
 
 ---
 
@@ -100,10 +88,10 @@ P0-P1: none
 
 | 触发场景 | 人工要求 |
 | :--- | :--- |
-| **`type:adr` Issue**（修改受保护文件、依赖白名单、CI/规则） | 提交影响与回滚说明，等待 `@janssenkm` 同意后方可启用 `ALLOW_PROTECTED_EDIT=1` 合入，并由维护者在 PR 添加 `approved:protected` 标签及发布匹配当前 HEAD 的 `APPROVE-HEAD` |
-| **高风险路径 PR**（`core-crypto` / Vault 格式 / 签名 / 修复执行） | ADR-6 启用后由 GptPlus 主审、GLM 对抗审查并针对同一 HEAD 交叉通过，维护者发布完整 `AI-CROSS-REVIEW-PASS` 标记；启用前仍由 `@janssenkm` 以 `APPROVE-HEAD` 确认放行 |
-| **新页面与 UI 视觉基线 PR** | 仍由 `@janssenkm` 绑定当前 HEAD SHA 确认放行，不纳入 AI 高风险代批 |
-| **`type:milestone` Issue**（阶段验收与关闭） | 汇总自动化门禁、真实环境回归（M2 起）、分设备档实测基准报告（`docs/benchmarks/`），经 `@janssenkm` 实机试用并关闭该 Issue 后，方可建单开启下一里程碑 |
+| 新增未授权依赖、技术栈变更、治理或重大产品方向 | 提交 `type:adr`，说明影响和回滚。涉及变更的 PR 保持 Draft 等待决策，其他任务继续。 |
+| 受保护文件 | 关联有效 ADR，维护者本人对最终 HEAD 添加 `approved:protected` 与发布 `APPROVE-HEAD`。 |
+| 高风险实现 | 已获授权范围内由两路独立审查与治理检查放行，编排器合并。 |
+| 里程碑验收 | 汇总自动化门禁、真实环境回归（M2 起）和分设备档实测基准（`docs/benchmarks/`）。维护者实机验收并关闭 `type:milestone` Issue 后开启下一里程碑。 |
 
 ---
 
