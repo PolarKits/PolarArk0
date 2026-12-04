@@ -35,14 +35,14 @@ jobs:
     steps:
       # Always checkout trusted main only; never checkout or execute PR code.
       - name: Checkout trusted main scripts
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           persist-credentials: false
 
       - name: Resolve PR target & HEAD SHA
         id: target
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const { owner, repo } = context.repo;
@@ -125,7 +125,7 @@ jobs:
 
       - name: Publish SHA-bound governance commit status
         if: always() && steps.target.outputs.should_run == 'true'
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           HEAD_SHA: ${{ steps.target.outputs.head_sha }}
           STATE: ${{ steps.evaluate.outputs.state || 'failure' }}
