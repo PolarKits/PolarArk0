@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -46,7 +46,8 @@ pub const MAX_REBUILD_BATCH_PLAINTEXT_BYTES: usize = 4 * 1024 * 1024;
 /// Default hard limit for one plaintext item payload.
 pub const DEFAULT_MAX_PLAINTEXT_BYTES: usize = 64 * 1024 * 1024;
 
-const STORAGE_FORMAT_VERSION: u16 = 1;
+const STORAGE_FORMAT_VERSION: u16 = 2;
+pub(crate) const MAX_VAULT_ID_BYTES: usize = 1024;
 const KEY_SLOT_ID: &[u8] = b"polarark/local-personal-key-slot/v1";
 const KEY_ENVELOPE_SCHEMA_VERSION: u32 = 0;
 const MAX_KEY_ENVELOPE_BYTES: i64 = 1024;
@@ -223,6 +224,24 @@ pub enum StoreError {
     /// Graph snapshot encoding, decoding or validation failed.
     #[error("graph snapshot error: {0}")]
     GraphSnapshot(#[from] SnapshotError),
+    /// The authenticated replay watermark is ahead of the main database.
+    #[error("vault replay regression: main database is behind replay watermark {replay_sequence}")]
+    ReplayAnchorRegression {
+        /// Authenticated replay sequence that the main database failed to match.
+        replay_sequence: u64,
+    },
+    /// The out-of-vault anchor failed authentication or structural validation.
+    #[error("vault anchor tampered")]
+    AnchorTampered,
+    /// The replay database failed authentication or structural validation.
+    #[error("vault replay database tampered: {0}")]
+    ReplayTampered(&'static str),
+    /// Authenticated replay components disagree without a recoverable crash window.
+    #[error("vault replay state mismatch: {0}")]
+    ReplayStateMismatch(&'static str),
+    /// An anchor exists but its replay database is missing.
+    #[error("vault replay database is missing while an authenticated anchor exists")]
+    ReplayDatabaseMissing,
 }
 
 /// Result type for encrypted vault storage operations.
@@ -263,11 +282,8 @@ pub struct RevisionInput<'a> {
     pub plaintext: &'a [u8],
     /// Whether this revision tombstones the item.
     ///
-    /// Security boundary: this routing bit is intentionally plaintext and is
-    /// not part of the M0-1 core-crypto AAD. AEAD authenticates the payload and
-    /// the item id/type, schema, revision, cipher suite and VK version, but not
-    /// this bit. A malicious database writer can therefore change item
-    /// visibility; they cannot decrypt or forge the authenticated payload.
+    /// This bit remains plaintext routing metadata, but it is authenticated by
+    /// both the DEK and payload AAD. Changing it causes authentication failure.
     pub tombstone: bool,
 }
 
@@ -327,6 +343,19 @@ pub struct AppendedRevision {
     pub revision: u64,
     /// Personal Vault Key version used for the DEK wrapper.
     pub vk_version: u64,
+}
+
+/// A fully encrypted revision prepared before the main transaction commits.
+/// `VaultSession` uses this to trial-insert the exact replay entry first.
+pub(crate) struct PreparedRevision {
+    pub(crate) item_id: String,
+    pub(crate) item_type: String,
+    pub(crate) revision: u64,
+    pub(crate) tombstone: bool,
+    pub(crate) vk_version: u64,
+    pub(crate) dek_frame: Vec<u8>,
+    pub(crate) payload_frame: Vec<u8>,
+    note_body: String,
 }
 
 /// A decrypted item revision. Debug output redacts the plaintext.
@@ -573,6 +602,9 @@ impl VaultStore {
         if vault_id.is_empty() {
             return Err(StoreError::InvalidInput("vault_id must not be empty"));
         }
+        if vault_id.len() > MAX_VAULT_ID_BYTES {
+            return Err(StoreError::InvalidInput("vault_id is too long"));
+        }
         validate_kdf_for_budget(kdf_params, budget)?;
         let salt = generate_vault_salt();
         let slot = KeySlot {
@@ -655,6 +687,35 @@ impl VaultStore {
         })
     }
 
+    /// Authenticates against a private snapshot of the main database and its
+    /// journal/WAL sidecars. The original database is not opened read-write
+    /// until this succeeds, so wrong credentials cannot trigger recovery writes
+    /// even when a hot journal appears during the check/open window.
+    pub(crate) fn preauthenticate(
+        path: impl AsRef<Path>,
+        credentials: VaultCredentials<'_>,
+        budget: &KdfBudget,
+    ) -> VaultResult<()> {
+        let path = path.as_ref();
+        let snapshot_dir = create_private_snapshot_dir(path)?;
+        let result = (|| -> VaultResult<()> {
+            let snapshot = snapshot_dir.join(VAULT_DATABASE_NAME);
+            copy_private_file(path, &snapshot)?;
+            for suffix in ["-journal", "-wal", "-shm"] {
+                let mut source = path.as_os_str().to_owned();
+                source.push(suffix);
+                let source = PathBuf::from(source);
+                let mut destination = snapshot.as_os_str().to_owned();
+                destination.push(suffix);
+                copy_private_file(&source, &PathBuf::from(destination))?;
+            }
+            let conn = open_persistent(&snapshot, false)?;
+            authenticate_existing_connection(&conn, credentials, budget)
+        })();
+        let _ = std::fs::remove_dir_all(&snapshot_dir);
+        result
+    }
+
     /// Opens and authenticates an existing vault, then completely rebuilds its
     /// in-memory FTS5 index from encrypted ciphertext.
     pub fn unlock(
@@ -725,6 +786,37 @@ impl VaultStore {
     #[must_use]
     pub fn vault_id(&self) -> &[u8] {
         &self.vault_id
+    }
+
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub(crate) fn vault_key(&self) -> &VaultKey {
+        &self.vault_key
+    }
+
+    pub(crate) fn acquire_exclusive_lock(&self) -> VaultResult<()> {
+        self.conn.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+        self.conn.execute_batch("BEGIN IMMEDIATE; COMMIT;")?;
+        Ok(())
+    }
+
+    pub(crate) fn validate_replay_revision(&self, item_id: &str, revision: u64) -> VaultResult<()> {
+        if item_id.is_empty() {
+            return Err(StoreError::InvalidMetadata(
+                "replay item_id must not be empty",
+            ));
+        }
+        let decoded = self.read_revision(item_id, revision)?;
+        if decoded.item_id != item_id
+            || decoded.revision != revision
+            || decoded.item_type.is_empty()
+            || decoded.vk_version == 0
+        {
+            return Err(StoreError::InvalidMetadata("replay item route is invalid"));
+        }
+        Ok(())
     }
 
     /// Returns the personal Vault Key version used by this session.
@@ -907,6 +999,14 @@ impl VaultStore {
     /// API. Writes and searches require a complete in-memory index so a rebuild
     /// cursor cannot race with concurrent mutations.
     pub fn append_revision(&mut self, input: RevisionInput<'_>) -> VaultResult<AppendedRevision> {
+        let prepared = self.prepare_revision(input)?;
+        self.commit_prepared_revision(prepared)
+    }
+
+    pub(crate) fn prepare_revision(
+        &self,
+        input: RevisionInput<'_>,
+    ) -> VaultResult<PreparedRevision> {
         self.ensure_index_fresh()?;
         if !self.index_complete {
             return Err(StoreError::IndexNotReady);
@@ -929,13 +1029,24 @@ impl VaultStore {
             ""
         };
         let revision = sqlite_integer(input.revision)?;
-        let vk_version = sqlite_integer(self.vk_version)?;
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM items WHERE item_id = ?1 AND revision = ?2)",
+            params![input.item_id, revision],
+            |row| row.get(0),
+        )?;
+        if exists {
+            return Err(StoreError::DuplicateRevision {
+                item_id: input.item_id.to_owned(),
+                revision: input.revision,
+            });
+        }
         let item = ItemContext {
             vault_id: &self.vault_id,
             item_id: input.item_id.as_bytes(),
             item_type: input.item_type.as_bytes(),
             schema_version: input.schema_version,
             revision: input.revision,
+            tombstone: input.tombstone,
             cipher_suite: input.cipher_suite,
             vk_version: self.vk_version,
             chunk: None,
@@ -951,48 +1062,78 @@ impl VaultStore {
             seal_item(&dek, &item, input.plaintext)?,
         )
         .encode()?;
+        Ok(PreparedRevision {
+            item_id: input.item_id.to_owned(),
+            item_type: input.item_type.to_owned(),
+            revision: input.revision,
+            tombstone: input.tombstone,
+            vk_version: self.vk_version,
+            dek_frame,
+            payload_frame,
+            note_body: note_body.to_owned(),
+        })
+    }
 
+    pub(crate) fn commit_prepared_revision(
+        &mut self,
+        prepared: PreparedRevision,
+    ) -> VaultResult<AppendedRevision> {
+        let PreparedRevision {
+            item_id,
+            item_type,
+            revision,
+            tombstone,
+            vk_version,
+            dek_frame,
+            payload_frame,
+            note_body,
+        } = prepared;
+        let revision_db = sqlite_integer(revision)?;
+        let vk_version_db = sqlite_integer(vk_version)?;
         let tx = self.conn.unchecked_transaction()?;
         let exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM items WHERE item_id = ?1 AND revision = ?2)",
-            params![input.item_id, revision],
+            params![item_id, revision_db],
             |row| row.get(0),
         )?;
         if exists {
-            return Err(StoreError::DuplicateRevision {
-                item_id: input.item_id.to_owned(),
-                revision: input.revision,
-            });
+            return Err(StoreError::DuplicateRevision { item_id, revision });
         }
         tx.execute(
             "INSERT INTO wrapped_deks (item_id, revision, vk_version, frame)
              VALUES (?1, ?2, ?3, ?4)",
-            params![input.item_id, revision, vk_version, dek_frame],
+            params![item_id, revision_db, vk_version_db, dek_frame],
         )?;
         tx.execute(
             "INSERT INTO items (
                 item_id, item_type, revision, tombstone, vk_version, payload_frame
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
-                input.item_id,
-                input.item_type,
-                revision,
-                input.tombstone,
-                vk_version,
+                item_id,
+                item_type,
+                revision_db,
+                tombstone,
+                vk_version_db,
                 payload_frame,
             ],
         )?;
         let current_revision: i64 = tx.query_row(
             "SELECT revision FROM items WHERE item_id = ?1 ORDER BY revision DESC LIMIT 1",
-            [input.item_id],
+            [&item_id],
             |row| row.get(0),
         )?;
-        let is_current = current_revision == revision;
+        let is_current = current_revision == revision_db;
         tx.commit()?;
 
         if self.index_complete
-            && let Err(error) =
-                self.update_index_after_append(&input, is_current, revision, note_body)
+            && let Err(error) = self.update_index_after_append(
+                &item_id,
+                &item_type,
+                tombstone,
+                is_current,
+                revision_db,
+                &note_body,
+            )
         {
             self.index_complete = false;
             self.cursor = RebuildCursor::default();
@@ -1000,9 +1141,9 @@ impl VaultStore {
             return Err(StoreError::IndexUpdateFailed(error));
         }
         Ok(AppendedRevision {
-            item_id: input.item_id.to_owned(),
-            revision: input.revision,
-            vk_version: self.vk_version,
+            item_id,
+            revision,
+            vk_version,
         })
     }
 
@@ -1187,7 +1328,9 @@ impl VaultStore {
 
     fn update_index_after_append(
         &mut self,
-        input: &RevisionInput<'_>,
+        item_id: &str,
+        item_type: &str,
+        tombstone: bool,
         is_current: bool,
         revision: i64,
         note_body: &str,
@@ -1196,13 +1339,13 @@ impl VaultStore {
             return Ok(());
         }
         let tx = self.fts.unchecked_transaction()?;
-        if let Some(rowid) = self.fts_rowids.get(input.item_id).copied() {
+        if let Some(rowid) = self.fts_rowids.get(item_id).copied() {
             tx.execute("DELETE FROM notes_fts WHERE rowid = ?1", [rowid])?;
         }
-        let inserted_rowid = if !input.tombstone && input.item_type == NOTE_ITEM_TYPE {
+        let inserted_rowid = if !tombstone && item_type == NOTE_ITEM_TYPE {
             tx.execute(
                 "INSERT INTO notes_fts (item_id, revision, body) VALUES (?1, ?2, ?3)",
-                params![input.item_id, revision, note_body],
+                params![item_id, revision, note_body],
             )?;
             Some(tx.last_insert_rowid())
         } else {
@@ -1210,9 +1353,9 @@ impl VaultStore {
         };
         tx.commit()?;
         if let Some(rowid) = inserted_rowid {
-            self.fts_rowids.insert(input.item_id.to_owned(), rowid);
+            self.fts_rowids.insert(item_id.to_owned(), rowid);
         } else {
-            self.fts_rowids.remove(input.item_id);
+            self.fts_rowids.remove(item_id);
         }
         Ok(())
     }
@@ -1381,6 +1524,82 @@ fn load_key_slot(conn: &Connection) -> VaultResult<KeySlotRecord> {
         vk_version,
         vk_frame,
     })
+}
+
+fn authenticate_existing_connection(
+    conn: &Connection,
+    credentials: VaultCredentials<'_>,
+    budget: &KdfBudget,
+) -> VaultResult<()> {
+    let version = storage_version(conn)?;
+    if version == 0 {
+        return Err(StoreError::NotInitialized);
+    }
+    if version != i64::from(STORAGE_FORMAT_VERSION) {
+        return Err(StoreError::UnsupportedStorageVersion {
+            expected: STORAGE_FORMAT_VERSION,
+            actual: version,
+        });
+    }
+    let slot = load_key_slot(conn)?;
+    validate_kdf_for_budget(slot.kdf_params, budget)?;
+    let muk = derive_muk(
+        credentials.master_password,
+        credentials.secret_key,
+        &slot.slot(),
+        budget,
+    )?;
+    let vrk =
+        unwrap_vrk(&muk, &slot.vrk_aad(), &slot.vrk_frame.envelope).map_err(map_unlock_error)?;
+    let _vault_key = unwrap_vault_key(&vrk, &slot.vk_aad(), &slot.vk_frame.envelope)
+        .map_err(map_unlock_error)?;
+    Ok(())
+}
+
+fn create_private_snapshot_dir(main: &Path) -> VaultResult<PathBuf> {
+    let parent = main.parent().unwrap_or_else(|| Path::new("."));
+    for _ in 0..32 {
+        let nonce: u128 = rand::random();
+        let path = parent.join(format!(
+            ".vault.snapshot-{}-{nonce:032x}",
+            std::process::id()
+        ));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(StoreError::Io(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate a private vault snapshot directory",
+    )))
+}
+
+fn copy_private_file(source: &Path, destination: &Path) -> VaultResult<()> {
+    let metadata = match std::fs::symlink_metadata(source) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+        return Err(StoreError::InvalidInput(
+            "vault snapshot sources must be regular files",
+        ));
+    }
+    std::fs::copy(source, destination)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(destination, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
 }
 
 fn open_persistent(path: &Path, create: bool) -> VaultResult<Connection> {
@@ -1586,6 +1805,7 @@ fn decrypt_stored(
         item_type: item_type.as_bytes(),
         schema_version: payload.schema_version,
         revision,
+        tombstone,
         cipher_suite: payload.envelope.cipher_suite,
         vk_version,
         chunk: None,

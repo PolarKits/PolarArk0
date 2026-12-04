@@ -272,6 +272,7 @@ mod tests {
             item_type: b"connection",
             schema_version: 4,
             revision: 9,
+            tombstone: false,
             cipher_suite,
             vk_version: 3,
             chunk: None,

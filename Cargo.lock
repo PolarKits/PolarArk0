@@ -168,9 +168,12 @@ name = "core-vault"
 version = "0.1.0"
 dependencies = [
  "core-crypto",
+ "hkdf",
+ "rand",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "ts-rs",
  "zeroize",

@@ -5,9 +5,9 @@ pub const VRK_AAD_DOMAIN: &[u8] = b"polarark/vrk-envelope/v1";
 /// Domain separator for Vault Key envelope authenticated data.
 pub const VAULT_KEY_AAD_DOMAIN: &[u8] = b"polarark/vault-key-envelope/v1";
 /// Domain separator for DEK envelope authenticated data.
-pub const DEK_AAD_DOMAIN: &[u8] = b"polarark/dek-envelope/v1";
+pub const DEK_AAD_DOMAIN: &[u8] = b"polarark/dek-envelope/v2";
 /// Domain separator for item payload authenticated data.
-pub const ITEM_PAYLOAD_AAD_DOMAIN: &[u8] = b"polarark/item-payload/v1";
+pub const ITEM_PAYLOAD_AAD_DOMAIN: &[u8] = b"polarark/item-payload/v2";
 
 /// Authenticated context for the MUK-to-VRK envelope.
 #[derive(Clone, Copy, Debug)]
@@ -85,6 +85,8 @@ pub struct ItemContext<'a> {
     pub schema_version: u32,
     /// Monotonic item revision.
     pub revision: u64,
+    /// Whether this revision tombstones the item.
+    pub tombstone: bool,
     /// Cipher suite bound to the item envelope.
     pub cipher_suite: CipherSuite,
     /// Vault Key version used to wrap the DEK.
@@ -111,6 +113,7 @@ impl ItemContext<'_> {
         writer.field(self.item_type)?;
         writer.u32_field(self.schema_version)?;
         writer.u64_field(self.revision)?;
+        writer.u8_field(u8::from(self.tombstone))?;
         writer.u8_field(self.cipher_suite.id())?;
         writer.u64_field(self.vk_version)?;
         if let Some(chunk) = self.chunk {
@@ -169,6 +172,7 @@ mod tests {
             item_type,
             schema_version: 3,
             revision: 7,
+            tombstone: false,
             cipher_suite: CipherSuite::XChaCha20Poly1305,
             vk_version: 2,
             chunk: None,
@@ -196,9 +200,20 @@ mod tests {
     }
 
     #[test]
-    fn chunk_fields_are_authenticated() {
-        let base = item(b"item", b"blob");
-        let mut first = base;
+    fn chunk_and_tombstone_fields_are_authenticated() {
+        let live = item(b"item", b"blob");
+        let mut deleted = live;
+        deleted.tombstone = true;
+        assert_ne!(
+            live.encode_dek_aad().unwrap(),
+            deleted.encode_dek_aad().unwrap()
+        );
+        assert_ne!(
+            live.encode_payload_aad().unwrap(),
+            deleted.encode_payload_aad().unwrap()
+        );
+
+        let mut first = live;
         first.chunk = Some(super::ChunkContext {
             blob_id: b"blob",
             chunk_index: 0,

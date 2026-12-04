@@ -1036,9 +1036,8 @@ fn key_envelope_schema_version_must_match_reserved_value() {
 }
 
 #[test]
-fn tombstone_routing_bit_is_outside_aead_coverage() {
-    // Known M0-1 boundary: tombstone is a plaintext routing bit, not AAD.
-    let dir = TestDir::new("tombstone-boundary");
+fn tombstone_routing_bit_is_authenticated() {
+    let dir = TestDir::new("tombstone-authenticated");
     let (mut store, secret_key, password) = create_store(&dir);
     append_note(&mut store, "note-1", 1, "boundary needleBoundary");
     store.close().unwrap();
@@ -1051,11 +1050,11 @@ fn tombstone_routing_bit_is_outside_aead_coverage() {
     drop(conn);
 
     let store = unlock(&dir, &password, &secret_key);
-    let revision = store.read_revision("note-1", 1).unwrap();
-    assert!(revision.tombstone);
-    assert_eq!(revision.plaintext.as_slice(), b"boundary needleBoundary");
-    assert!(store.current_revision("note-1").unwrap().unwrap().tombstone);
-    assert_no_hit(&store, "needleBoundary");
+    let error = store.read_revision("note-1", 1).err().unwrap();
+    assert!(matches!(
+        error,
+        StoreError::Crypto(CryptoError::AuthenticationFailed)
+    ));
 }
 
 #[test]

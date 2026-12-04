@@ -112,6 +112,7 @@ fn vector_3_item_dek_aad_v1() {
         item_type: fixture_value(&fixtures, "item_type").as_bytes(),
         schema_version: fixture_u32(&fixtures, "schema_version"),
         revision: fixture_u64(&fixtures, "revision"),
+        tombstone: fixture_u32(&fixtures, "item_tombstone") != 0,
         cipher_suite,
         vk_version: fixture_u64(&fixtures, "item_vk_version"),
         chunk: None,

@@ -3,13 +3,16 @@
 //! `Graph::apply_parent_edges` is a local transaction helper, not a distributed
 //! merge primitive; cross-replica CRDT semantics are outside this crate's scope.
 //! `VaultStore` persists encrypted item revisions and maintains a rebuildable
-//! in-memory FTS5 index; replay anchors and team re-encryption are out of scope.
+//! in-memory FTS5 index. `VaultSession` adds the local replay watermark and
+//! out-of-vault anchor used for rollback detection and crash reconciliation.
 
 mod frame;
 mod graph;
 mod graph_snapshot;
 mod inheritance;
 mod model;
+mod replay;
+mod session;
 mod storage;
 
 pub use frame::{
@@ -19,6 +22,12 @@ pub use frame::{
 pub use graph_snapshot::{
     GRAPH_SNAPSHOT_ITEM_ID, GRAPH_SNAPSHOT_ITEM_TYPE, GRAPH_SNAPSHOT_SCHEMA_VERSION, SnapshotError,
 };
+pub use replay::{
+    MAX_REPLAY_ENTRIES, MAX_REPLAY_ENTRY_CIPHERTEXT_BYTES, MAX_REPLAY_FILE_BYTES,
+    MAX_REPLAY_ROW_STATE_BYTES, MAX_REPLAY_SEALED_BYTES, MAX_REPLAY_TOTAL_ROWS, VAULT_ANCHOR_NAME,
+    VAULT_REPLAY_DATABASE_NAME,
+};
+pub use session::{VaultOpenState, VaultSession};
 pub use storage::{
     AppendedRevision, DEFAULT_MAX_PLAINTEXT_BYTES, DecryptedRevision, INITIAL_VK_VERSION,
     MAX_REBUILD_BATCH_ITEMS, MAX_REBUILD_BATCH_PLAINTEXT_BYTES, NOTE_ITEM_TYPE, RebuildCursor,
