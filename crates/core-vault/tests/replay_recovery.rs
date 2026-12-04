@@ -818,6 +818,46 @@ fn session_rejects_hardlink_alias_between_main_and_sidecar() {
     assert!(matches!(error, StoreError::InvalidInput(_)));
 }
 
+#[cfg(unix)]
+#[test]
+fn session_rejects_external_hardlink_to_replay() {
+    use std::fs::hard_link;
+
+    let dir = TestDir::new("external-replay-hardlink");
+    let external_dir = TestDir::new("external-replay-target");
+    let (session, secret_key, password) = create_session(&dir);
+    session.close().unwrap();
+    let external = external_dir.path.join("replay-hardlink");
+    hard_link(dir.replay(), &external).unwrap();
+    let before = fs::read(&external).unwrap();
+
+    let error = VaultSession::open(dir.main(), credentials(&password, &secret_key), &budget())
+        .err()
+        .unwrap();
+    assert!(matches!(error, StoreError::InvalidInput(_)));
+    assert_eq!(fs::read(&external).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn session_rejects_external_hardlink_to_anchor() {
+    use std::fs::hard_link;
+
+    let dir = TestDir::new("external-anchor-hardlink");
+    let external_dir = TestDir::new("external-anchor-target");
+    let (session, secret_key, password) = create_session(&dir);
+    session.close().unwrap();
+    let external = external_dir.path.join("anchor-hardlink");
+    hard_link(dir.anchor(), &external).unwrap();
+    let before = fs::read(&external).unwrap();
+
+    let error = VaultSession::open(dir.main(), credentials(&password, &secret_key), &budget())
+        .err()
+        .unwrap();
+    assert!(matches!(error, StoreError::InvalidInput(_)));
+    assert_eq!(fs::read(&external).unwrap(), before);
+}
+
 #[test]
 fn replay_and_storage_format_versions_are_validated() {
     let dir = TestDir::new("format-version");
@@ -997,7 +1037,7 @@ fn fixed_anchor_tmp_symlink_is_never_used() {
     session.close().unwrap();
     let target = dir.path.join("untouched-target");
     fs::write(&target, b"do not overwrite").unwrap();
-    let fixed_tmp = dir.path.join(".vault.db.tmp");
+    let fixed_tmp = dir.path.join(".vault.anchor.tmp-fixed");
     symlink(&target, &fixed_tmp).unwrap();
 
     let mut session = open_session(&dir, &password, &secret_key);

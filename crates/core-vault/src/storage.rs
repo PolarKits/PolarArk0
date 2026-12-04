@@ -282,11 +282,8 @@ pub struct RevisionInput<'a> {
     pub plaintext: &'a [u8],
     /// Whether this revision tombstones the item.
     ///
-    /// Security boundary: this routing bit is intentionally plaintext and is
-    /// not part of the M0-1 core-crypto AAD. AEAD authenticates the payload and
-    /// the item id/type, schema, revision, cipher suite and VK version, but not
-    /// this bit. A malicious database writer can therefore change item
-    /// visibility; they cannot decrypt or forge the authenticated payload.
+    /// This bit remains plaintext routing metadata, but it is authenticated by
+    /// both the DEK and payload AAD. Changing it causes authentication failure.
     pub tombstone: bool,
 }
 

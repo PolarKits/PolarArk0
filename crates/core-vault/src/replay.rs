@@ -104,12 +104,14 @@ impl ReplayPaths {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            if let Ok(metadata) = fs::symlink_metadata(&self.main)
-                && metadata.nlink() > 1
-            {
-                return Err(StoreError::InvalidInput(
-                    "vault.db must not have additional hard links",
-                ));
+            for path in [&self.main, &self.replay, &self.anchor] {
+                if let Ok(metadata) = fs::symlink_metadata(path)
+                    && metadata.nlink() > 1
+                {
+                    return Err(StoreError::InvalidInput(
+                        "vault files must not have additional hard links",
+                    ));
+                }
             }
         }
         let mut identities = Vec::new();
