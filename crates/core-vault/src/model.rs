@@ -5,7 +5,9 @@ pub type Id = String;
 pub use crate::graph::Error;
 pub type Result<T> = std::result::Result<T, Error>;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ts_rs::TS,
+)]
 pub struct Hlc {
     pub physical_ms: u64,
     pub logical: u32,
@@ -64,7 +66,7 @@ impl Hlc {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 pub struct JumpHop {
     pub id: Id,
     pub host: String,
@@ -73,7 +75,7 @@ pub struct JumpHop {
 }
 
 /// Three-state field inheritance. `Disabled` blocks all ancestor values.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 pub enum InheritPolicy<T> {
     #[default]
     Inherit,
@@ -81,7 +83,7 @@ pub enum InheritPolicy<T> {
     Disabled,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 pub enum AssetCategory {
     Relational,
     TimeSeries,
@@ -91,7 +93,7 @@ pub enum AssetCategory {
     SpatialAndTiles,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 pub enum AssetKind {
     Ssh,
     Rdp,
@@ -205,7 +207,7 @@ impl AssetKind {
 }
 
 /// Asset-specific connection data. Secrets live only in `Credential` and are referenced by id.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 pub enum ConnectionConfig {
     Ssh {
         host: String,
@@ -283,7 +285,7 @@ impl ConnectionConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 pub enum SpatialLocation {
     LocalPath(String),
     RemoteUri(String),
@@ -308,7 +310,7 @@ impl SpatialLocation {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 pub enum SpatialFormat {
     Udbx,
     GeoPackage,
@@ -316,27 +318,27 @@ pub enum SpatialFormat {
     Pmtiles,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 pub enum SafetyTier {
     Standard,
     Production,
 }
 
 /// Read-only, agentless sampling configuration. Never contains terminal commands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 pub struct MonitorPolicy {
     pub interval_secs: u16,
     pub sample_processes: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 pub enum ProxyProtocol {
     Http,
     Https,
     Socks5,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 pub struct ProxyConfig {
     pub id: Id,
     pub host: String,
@@ -350,7 +352,7 @@ impl ProxyConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 pub struct GroupPolicy {
     pub jump_chain: InheritPolicy<Vec<JumpHop>>,
     pub credential_ref: InheritPolicy<Id>,
@@ -371,7 +373,7 @@ impl Default for GroupPolicy {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 pub struct Group {
     pub id: Id,
     pub name: String,
@@ -384,7 +386,7 @@ pub struct Group {
     pub cycle_break_hlc: Option<Hlc>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 pub struct Asset {
     pub id: Id,
     pub name: String,
@@ -460,7 +462,7 @@ impl<'de> Deserialize<'de> for Credential {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 pub enum RecoveryArea {
     Unassigned,
     Recovered,

@@ -13,7 +13,7 @@ pub enum WatchdogError {
     InvalidSample(&'static str),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "kebab-case")]
 pub enum MemoryWatchdogState {
     Normal,
@@ -21,7 +21,7 @@ pub enum MemoryWatchdogState {
     CircuitBreaker,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
 pub enum DeviceTier {
     DesktopRegular,
     MobileRestricted,
@@ -29,7 +29,7 @@ pub enum DeviceTier {
 
 /// Configurable safety thresholds. Defaults are conservative contract values,
 /// not measured device performance claims.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
 pub struct MemoryBudget {
     pub warning_rss_mib: u64,
     pub critical_rss_mib: u64,
@@ -71,7 +71,7 @@ impl DeviceTier {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, ts_rs::TS)]
 pub struct MemorySample {
     pub process_rss_mib: u64,
     pub available_memory_percent: f64,
@@ -91,7 +91,7 @@ impl MemorySample {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
 pub enum MemoryTransitionReason {
     Normal,
     WarningRss,
@@ -104,14 +104,14 @@ pub enum MemoryTransitionReason {
     CircuitBreakerHysteresis,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
 pub enum MemoryAction {
     None,
     ReleaseCachesAndReducePolling,
     CancelHeavyWorkAndPersistDrafts,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
 pub struct MemoryTransition {
     pub from: MemoryWatchdogState,
     pub to: MemoryWatchdogState,
