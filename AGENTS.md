@@ -43,12 +43,11 @@
    - WASI 0.2 插件（`wasmtime`：桌面 Cranelift JIT + 移动/鸿蒙 `pulley64`）仅在 `desktop-direct` 开放第三方签名安装，且严禁接触原始数据库凭据；商店热更新规则包必须采用封闭 Schema（仅引用预置检查/动作 ID + 类型化参数 + 资源配额 + Key ID/防回滚版本号），严禁任意脚本、SQL 或 Shell 注入。
 5. **契约先行与独立代码审查**
    - 先冻结 `crates/plugin-abi` 契约并自动生成 `packages/bridge-contract` TypeScript 类型，前后端基于同构 `MockBridgeAdapter` 并行开发并按里程碑完成端到端联调。
-   - 单人类维护者（`@janssenkm`）+ AI 主力自治模式下，PR 审查与放行按 [ADR-6](docs/adr/ADR-6-ai-cross-review-approval.md) 分级执行，全部绑定最终 PR HEAD SHA，新提交自动使旧审查与放行失效：
-     - **常规 PR**（不触及受保护路径与高风险路径）：GptPlus 或 GptTeam 独立只读审查，绑定当前 40 位 HEAD SHA 输出 `PASS`，可代审代批，审查中的 P0/P1 必须处理。
-     - **高风险 PR**（`crates/core-crypto/`、`crates/core-vault/`、`baselines/`、`plugins/`）：GptPlus 主审 + GLM 对抗审查，交叉辩论后双方针对同一 40 位 HEAD SHA 输出 `PASS` 且无 P0/P1，再由 `@janssenkm` 在 PR 评论或 Review 中发布 `AI-CROSS-REVIEW-PASS: <40-char-sha>` 标记（须同时写明 `Reviewers: GptPlus, GLM` 与 `P0-P1: none`）方可放行。
-     - **受保护文件是例外**：仍必须由 `@janssenkm` 人工添加 `approved:protected` 标签并给出 `APPROVE-HEAD: <40-char-sha>`，AI 交叉审查不能替代。
-     - 最终合并由 `@janssenkm` 执行；UI 视觉基线变更仍由 `@janssenkm` 绑定当前 HEAD SHA 确认放行。
-     - 高风险 PR 的 AI 代批以 ADR-6 的启用前置条件（ADR 合并、`governance-guard` 真实运行成功、`polarark/governance-approval` 加入 `protect-main` 必需检查）全部满足为生效前提，在此之前高风险路径仍由 `@janssenkm` 以 `APPROVE-HEAD` 放行。
+   - 单人类维护者（`@janssenkm`）模式按 [ADR-7](docs/adr/ADR-7-single-maintainer-pr-automation.md) 执行。审查与放行均绑定最终 PR HEAD SHA，新增提交使旧结论失效：
+     - **常规 PR** 由一路独立只读会话审查，确认当前 40 位 HEAD SHA 为 `PASS` 且无未解决的 P0/P1 后，由编排器等待必需 CI 并执行绑定该 SHA 的 Squash Merge。
+     - **高风险 PR**（`crates/core-crypto/`、`crates/core-vault/`、`baselines/`、`plugins/`）需两个不同模型在独立只读会话中对同一 HEAD 给出 `PASS`，且无未解决的 P0/P1。编排器注明自动化身份并发布 `AI-CROSS-REVIEW-PASS` 证据，由受信任治理检查放行。
+     - **方向变更**（新增未获授权依赖、改变技术栈、重大产品或交互方向）先起草 ADR，等待维护者确认决策。可继续隔离实现、测试和推进其他 Issue。
+     - **受保护文件**仍须维护者亲自添加 `approved:protected` 并针对当前 HEAD 发布 `APPROVE-HEAD`；自动化不得代写人工放行。里程碑实机验收由维护者执行。
 
 ---
 

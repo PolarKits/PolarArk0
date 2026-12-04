@@ -9,17 +9,17 @@ and checks:
   the PR title/body matching an existing ADR file). An AI cross-review marker can never
   substitute for the human `APPROVE-HEAD` confirmation on protected paths.
 - High-risk code paths: require either a maintainer `APPROVE-HEAD: <40-hex-sha>` matching
-  HEAD SHA or a complete AI cross-review marker posted by the maintainer, bound to HEAD.
+  HEAD SHA or a complete AI cross-review marker posted under the maintainer account, bound to HEAD.
 - High-risk paths that also touch protected paths still require the human `APPROVE-HEAD`
   confirmation, because the protected-path rule takes precedence.
 
-The AI cross-review marker must be posted by the maintainer in a single issue comment or
-PR review and contain every field below. Fields split across separate comments, stale
+The AI cross-review marker must come from the maintainer account in a single issue comment
+or PR review and contain every field below. Fields split across separate comments, stale
 SHAs, missing reviewers, or a non-`none` P0-P1 value are rejected:
 
     <!-- polarark-ai-cross-review-pass -->
     AI-CROSS-REVIEW-PASS: <40-hex-sha>
-    Reviewers: GptPlus, GLM
+    Reviewers: <model A>, <model B>
     P0-P1: none
 """
 
@@ -46,7 +46,6 @@ CROSS_REVIEW_PASS_RE = re.compile(
 )
 CROSS_REVIEW_REVIEWERS_RE = re.compile(r"(?im)^[ \t]*Reviewers[ \t]*:[ \t]*(.*?)[ \t]*$")
 CROSS_REVIEW_P0P1_RE = re.compile(r"(?im)^[ \t]*P0-P1[ \t]*:[ \t]*(.*?)[ \t]*$")
-REQUIRED_REVIEWERS = ("gptplus", "glm")
 ADR_FILE_RE = re.compile(r"^docs/adr/ADR-([1-9][0-9]*)(?:-[a-z0-9-]+)?\.md$")
 ADR_BASENAME_RE = re.compile(r"^ADR-([1-9][0-9]*)(?:-[a-z0-9-]+)?\.md$")
 ADR_REF_RE = re.compile(r"\bADR-([1-9][0-9]*)\b")
@@ -192,11 +191,10 @@ def _parse_cross_review_body(body: str) -> tuple[str | None, list[str]]:
     if len(reviewer_values) != 1:
         errors.append("'Reviewers:' must appear exactly once")
     else:
-        names = {part.strip().lower() for part in reviewer_values[0].split(",") if part.strip()}
-        missing = [name for name in REQUIRED_REVIEWERS if name not in names]
-        if missing:
-            display = ", ".join("GptPlus" if name == "gptplus" else "GLM" for name in missing)
-            errors.append(f"'Reviewers:' must include both GptPlus and GLM (missing: {display})")
+        names = {" ".join(part.casefold().split()) for part in reviewer_values[0].split(",")}
+        names.discard("")
+        if len(names) < 2:
+            errors.append("'Reviewers:' must name at least two distinct models")
 
     p0p1_values = CROSS_REVIEW_P0P1_RE.findall(body)
     if len(p0p1_values) != 1:
@@ -347,7 +345,7 @@ def evaluate_approval(
         )
     else:
         messages.append(
-            f"OK: SHA-bound AI cross-review PASS verified from a maintainer-posted marker "
+            f"OK: SHA-bound AI cross-review PASS verified from a marker under the maintainer account "
             f"(@{maintainer}) for high-risk HEAD {head_sha}."
         )
     return True, messages
