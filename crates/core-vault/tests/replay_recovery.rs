@@ -485,6 +485,8 @@ fn wrong_credentials_do_not_touch_replay_or_anchor() {
     commit_note(&mut session, "credential-note", 1, "credential body");
     session.close().unwrap();
     let before = FileSnapshot::capture(&dir);
+    let stale_anchor_tmp = dir.path.join(".vault.anchor.tmp-wrong-credentials");
+    fs::write(&stale_anchor_tmp, b"partial").unwrap();
 
     let wrong_password = format!("wrong-{password}");
     let error = VaultSession::open(
@@ -498,6 +500,7 @@ fn wrong_credentials_do_not_touch_replay_or_anchor() {
     assert_eq!(FileSnapshot::capture(&dir).main, before.main);
     assert_eq!(FileSnapshot::capture(&dir).replay, before.replay);
     assert_eq!(FileSnapshot::capture(&dir).anchor, before.anchor);
+    assert!(stale_anchor_tmp.exists());
 
     let wrong_secret = SecretKey::generate();
     let error = VaultSession::open(dir.main(), credentials(&password, &wrong_secret), &budget())
@@ -507,6 +510,12 @@ fn wrong_credentials_do_not_touch_replay_or_anchor() {
     assert_eq!(FileSnapshot::capture(&dir).main, before.main);
     assert_eq!(FileSnapshot::capture(&dir).replay, before.replay);
     assert_eq!(FileSnapshot::capture(&dir).anchor, before.anchor);
+    assert!(stale_anchor_tmp.exists());
+
+    let session = open_session(&dir, &password, &secret_key);
+    assert_eq!(session.open_state(), VaultOpenState::Verified);
+    session.close().unwrap();
+    assert!(!stale_anchor_tmp.exists());
 }
 
 #[test]
@@ -552,7 +561,7 @@ fn replay_ciphertext_tampering_returns_replay_tampered() {
 }
 
 #[test]
-fn forged_extra_non_note_row_does_not_advance_replay() {
+fn forged_extra_rows_do_not_advance_replay() {
     let dir = TestDir::new("forged-extra-row");
     let (mut session, secret_key, password) = create_session(&dir);
     commit_note(&mut session, "seed-note", 1, "seed body");
@@ -582,6 +591,45 @@ fn forged_extra_non_note_row_does_not_advance_replay() {
     assert!(matches!(error, StoreError::Frame(_)));
     assert_eq!(fs::read(dir.replay()).unwrap(), replay_before);
     assert_eq!(fs::read(dir.anchor()).unwrap(), anchor_before);
+
+    let tombstone_dir = TestDir::new("tombstone-extra-row");
+    let (session, secret_key, password) = create_session(&tombstone_dir);
+    session.close().unwrap();
+    let mut store = VaultStore::unlock(
+        tombstone_dir.main(),
+        credentials(&password, &secret_key),
+        &budget(),
+    )
+    .unwrap();
+    store
+        .append_revision(RevisionInput::note(
+            "tombstone-extra",
+            1,
+            1,
+            CipherSuite::XChaCha20Poly1305,
+            b"tombstone payload",
+        ))
+        .unwrap();
+    store.close().unwrap();
+    let conn = Connection::open(tombstone_dir.main()).unwrap();
+    conn.execute(
+        "UPDATE items SET tombstone = 1 WHERE item_id = 'tombstone-extra' AND revision = 1",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let replay_before = fs::read(tombstone_dir.replay()).unwrap();
+    let anchor_before = fs::read(tombstone_dir.anchor()).unwrap();
+    let error = VaultSession::open(
+        tombstone_dir.main(),
+        credentials(&password, &secret_key),
+        &budget(),
+    )
+    .err()
+    .expect("tampered tombstone must fail authentication before replay append");
+    assert!(matches!(error, StoreError::Crypto(_)));
+    assert_eq!(fs::read(tombstone_dir.replay()).unwrap(), replay_before);
+    assert_eq!(fs::read(tombstone_dir.anchor()).unwrap(), anchor_before);
 }
 
 #[test]
@@ -771,7 +819,7 @@ fn session_rejects_hardlink_alias_between_main_and_sidecar() {
 }
 
 #[test]
-fn replay_metadata_format_version_is_validated() {
+fn replay_and_storage_format_versions_are_validated() {
     let dir = TestDir::new("format-version");
     let (session, secret_key, password) = create_session(&dir);
     session.close().unwrap();
@@ -786,6 +834,27 @@ fn replay_metadata_format_version_is_validated() {
         .err()
         .unwrap();
     assert!(matches!(error, StoreError::ReplayTampered(_)));
+
+    let old_dir = TestDir::new("old-storage-format");
+    let (session, secret_key, password) = create_session(&old_dir);
+    session.close().unwrap();
+    let conn = Connection::open(old_dir.main()).unwrap();
+    conn.pragma_update(None, "user_version", 1).unwrap();
+    drop(conn);
+    let error = VaultSession::open(
+        old_dir.main(),
+        credentials(&password, &secret_key),
+        &budget(),
+    )
+    .err()
+    .unwrap();
+    assert!(matches!(
+        error,
+        StoreError::UnsupportedStorageVersion {
+            expected: 2,
+            actual: 1
+        }
+    ));
 }
 
 #[test]

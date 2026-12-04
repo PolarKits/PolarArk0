@@ -9,7 +9,7 @@
 //! DACLs or a portable non-Unix directory `fsync`. Those platform guarantees are
 //! intentionally documented rather than hidden behind unsafe or new dependencies.
 
-use crate::storage::{StoreError, VAULT_DATABASE_NAME, VaultResult};
+use crate::storage::{PreparedRevision, StoreError, VAULT_DATABASE_NAME, VaultResult};
 use core_crypto::{CipherSuite, Envelope, VaultKey, open, seal};
 use hkdf::Hkdf;
 use rusqlite::types::ValueRef;
@@ -34,16 +34,20 @@ pub const MAX_REPLAY_ENTRY_CIPHERTEXT_BYTES: usize = 1024 * 1024;
 pub const MAX_REPLAY_ENTRIES: u64 = 100_000;
 /// Hard upper bound for the number of main rows represented by the replay chain.
 pub const MAX_REPLAY_TOTAL_ROWS: u64 = 1_000_000;
+/// Hard upper bound for aggregate in-memory replay row metadata.
+pub const MAX_REPLAY_ROW_STATE_BYTES: usize = 16 * 1024 * 1024;
+/// Hard upper bound for all sealed replay entries held in one operation.
+pub const MAX_REPLAY_SEALED_BYTES: usize = 32 * 1024 * 1024;
 
-pub(crate) const REPLAY_FORMAT_VERSION: u16 = 2;
-const ANCHOR_FORMAT_VERSION: u16 = 2;
-const REPLAY_KEY_INFO: &[u8] = b"polarark/vault-replay-key/v2";
-const ANCHOR_KEY_INFO: &[u8] = b"polarark/vault-anchor-key/v2";
-const REPLAY_AAD_DOMAIN: &[u8] = b"polarark/vault-replay-entry-aad/v2";
-const ANCHOR_AAD_DOMAIN: &[u8] = b"polarark/vault-anchor-aad/v2";
-const REPLAY_HASH_DOMAIN: &[u8] = b"polarark/vault-replay-entry-hash/v2";
-const MAIN_ROW_HASH_DOMAIN: &[u8] = b"polarark/vault-main-row-hash/v2";
-const MAIN_STATE_HASH_DOMAIN: &[u8] = b"polarark/vault-main-state-hash/v2";
+pub(crate) const REPLAY_FORMAT_VERSION: u16 = 3;
+const ANCHOR_FORMAT_VERSION: u16 = 3;
+const REPLAY_KEY_INFO: &[u8] = b"polarark/vault-replay-key/v3";
+const ANCHOR_KEY_INFO: &[u8] = b"polarark/vault-anchor-key/v3";
+const REPLAY_AAD_DOMAIN: &[u8] = b"polarark/vault-replay-entry-aad/v3";
+const ANCHOR_AAD_DOMAIN: &[u8] = b"polarark/vault-anchor-aad/v3";
+const REPLAY_HASH_DOMAIN: &[u8] = b"polarark/vault-replay-entry-hash/v3";
+const MAIN_ROW_HASH_DOMAIN: &[u8] = b"polarark/vault-main-row-hash/v3";
+const MAIN_STATE_HASH_DOMAIN: &[u8] = b"polarark/vault-main-state-hash/v3";
 const ANCHOR_MAGIC: &[u8; 8] = b"POLARANK";
 const MAX_ANCHOR_BYTES: u64 = 64 * 1024;
 const MAX_VAULT_ID_BYTES: usize = 1024;
@@ -254,43 +258,27 @@ pub(crate) fn read_main_rows(conn: &Connection) -> VaultResult<Vec<MainRow>> {
     )?;
     let mut rows = statement.query([])?;
     let mut main_rows = Vec::new();
+    let mut row_state_bytes = 0_usize;
     while let Some(row) = rows.next()? {
         if main_rows.len() as u64 >= MAX_REPLAY_TOTAL_ROWS {
             return Err(StoreError::ReplayStateMismatch(
                 "main row count exceeds replay resource limit",
             ));
         }
-        main_rows.push(main_row_from_row(row)?);
+        let row = main_row_from_row(row)?;
+        row_state_bytes = row_state_bytes
+            .checked_add(main_row_state_bytes(&row))
+            .ok_or(StoreError::ReplayStateMismatch(
+                "main row metadata size overflow",
+            ))?;
+        if row_state_bytes > MAX_REPLAY_ROW_STATE_BYTES {
+            return Err(StoreError::ReplayStateMismatch(
+                "main row metadata exceeds memory budget",
+            ));
+        }
+        main_rows.push(row);
     }
     Ok(main_rows)
-}
-
-pub(crate) fn read_main_row(
-    conn: &Connection,
-    item_id: &str,
-    revision: u64,
-) -> VaultResult<MainRow> {
-    let revision = i64::try_from(revision)
-        .map_err(|_| StoreError::ReplayStateMismatch("revision exceeds SQLite range"))?;
-    let mut statement = conn.prepare(
-        "SELECT i.item_id, i.item_type, i.revision, i.tombstone, i.vk_version,
-                i.payload_frame, d.frame
-         FROM items AS i
-         LEFT JOIN wrapped_deks AS d
-           ON d.item_id = i.item_id
-          AND d.revision = i.revision
-          AND d.vk_version = i.vk_version
-         WHERE i.item_id = ?1 AND i.revision = ?2",
-    )?;
-    let row = statement
-        .query_row(params![item_id, revision], main_row_from_row)
-        .map_err(|error| match error {
-            rusqlite::Error::QueryReturnedNoRows => {
-                StoreError::ReplayStateMismatch("appended main row is missing")
-            }
-            other => other.into(),
-        })?;
-    Ok(row)
 }
 
 fn main_row_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MainRow> {
@@ -345,6 +333,27 @@ fn advance_digest(previous: [u8; 32], rows: &[MainRow]) -> [u8; 32] {
     digest.finalize().into()
 }
 
+fn main_row_state_bytes(row: &MainRow) -> usize {
+    row.item_id.len().saturating_add(64)
+}
+
+pub(crate) fn main_row_from_prepared(prepared: &PreparedRevision) -> MainRow {
+    let mut hash = Sha256::new();
+    hash.update(MAIN_ROW_HASH_DOMAIN);
+    hash_bytes(&mut hash, prepared.item_id.as_bytes());
+    hash_bytes(&mut hash, prepared.item_type.as_bytes());
+    hash.update(prepared.revision.to_be_bytes());
+    hash.update([u8::from(prepared.tombstone)]);
+    hash.update(prepared.vk_version.to_be_bytes());
+    hash_bytes(&mut hash, &prepared.payload_frame);
+    hash_bytes(&mut hash, &prepared.dek_frame);
+    MainRow {
+        item_id: prepared.item_id.clone(),
+        revision: prepared.revision,
+        hash: hash.finalize().into(),
+    }
+}
+
 pub(crate) struct ReplayStore {
     conn: Connection,
     vault_id: Vec<u8>,
@@ -356,6 +365,7 @@ pub(crate) struct ReplayStore {
     main_digest: [u8; 32],
     main_row_count: u64,
     rows: HashMap<(String, u64), [u8; 32]>,
+    row_state_bytes: usize,
 }
 
 impl ReplayStore {
@@ -380,7 +390,7 @@ impl ReplayStore {
                     format_version: REPLAY_FORMAT_VERSION,
                 },
                 &key,
-                rows,
+                &rows,
                 ReplayPosition {
                     next_sequence: 1,
                     tip: ZERO_HASH,
@@ -420,7 +430,7 @@ impl ReplayStore {
         if result.is_err() {
             remove_temp_artifacts(&temp_path);
         }
-        result?;
+        result.map_err(map_replay_write_error)?;
         Self::open(path, vault_id, vk_version, key)
     }
 
@@ -483,6 +493,7 @@ impl ReplayStore {
         let mut state_digest = ZERO_HASH;
         let mut state_row_count = 0_u64;
         let mut rows: HashMap<(String, u64), [u8; 32]> = HashMap::new();
+        let mut row_state_bytes = 0_usize;
         let mut latest = None;
         while let Some(db_row) = db_rows.next()? {
             if expected_sequence > MAX_REPLAY_ENTRIES {
@@ -559,6 +570,14 @@ impl ReplayStore {
                 return Err(StoreError::ReplayTampered("main-state chain mismatch"));
             }
             for row in &entry.rows {
+                row_state_bytes = row_state_bytes
+                    .checked_add(main_row_state_bytes(row))
+                    .ok_or(StoreError::ReplayTampered("row metadata size overflow"))?;
+                if row_state_bytes > MAX_REPLAY_ROW_STATE_BYTES {
+                    return Err(StoreError::ReplayTampered(
+                        "row metadata exceeds memory budget",
+                    ));
+                }
                 if rows
                     .insert((row.item_id.clone(), row.revision), row.hash)
                     .is_some()
@@ -597,6 +616,7 @@ impl ReplayStore {
             main_digest: latest.main_digest,
             main_row_count: latest.main_row_count,
             rows,
+            row_state_bytes,
         })
     }
 
@@ -632,22 +652,23 @@ impl ReplayStore {
     }
 
     pub(crate) fn missing_rows(&self, main_rows: &[MainRow]) -> VaultResult<Vec<MainRow>> {
-        let current = main_rows
-            .iter()
-            .map(|row| ((row.item_id.as_str(), row.revision), &row.hash))
-            .collect::<HashMap<_, _>>();
         for ((item_id, revision), expected) in &self.rows {
-            match current.get(&(item_id.as_str(), *revision)) {
-                None => {
-                    return Err(StoreError::ReplayAnchorRegression {
-                        replay_sequence: self.sequence,
-                    });
-                }
-                Some(actual) if *actual == expected => {}
-                Some(_) => {
+            let index = main_rows.binary_search_by(|row| {
+                row.item_id
+                    .cmp(item_id)
+                    .then_with(|| row.revision.cmp(revision))
+            });
+            match index {
+                Ok(index) if main_rows[index].hash == *expected => {}
+                Ok(_) => {
                     return Err(StoreError::ReplayStateMismatch(
                         "main row content differs from the authenticated replay row",
                     ));
+                }
+                Err(_) => {
+                    return Err(StoreError::ReplayAnchorRegression {
+                        replay_sequence: self.sequence,
+                    });
                 }
             }
         }
@@ -658,10 +679,15 @@ impl ReplayStore {
             .collect())
     }
 
-    pub(crate) fn append_rows(&mut self, new_rows: Vec<MainRow>) -> VaultResult<()> {
+    fn prepare_append_rows(&self, new_rows: &[MainRow]) -> VaultResult<PreparedReplayAppend> {
         if new_rows.is_empty() {
             return Err(StoreError::ReplayStateMismatch(
                 "replay entry would not advance the watermark",
+            ));
+        }
+        if self.sequence >= MAX_REPLAY_ENTRIES {
+            return Err(StoreError::ReplayStateMismatch(
+                "replay entry count exceeds resource limit",
             ));
         }
         let next_sequence = self
@@ -677,6 +703,23 @@ impl ReplayStore {
                 "replay row count exceeds resource limit",
             ));
         }
+        let additional_row_bytes = new_rows
+            .iter()
+            .try_fold(0_usize, |total, row| {
+                total.checked_add(main_row_state_bytes(row))
+            })
+            .ok_or(StoreError::ReplayStateMismatch(
+                "replay row metadata size overflow",
+            ))?;
+        if self
+            .row_state_bytes
+            .checked_add(additional_row_bytes)
+            .is_none_or(|total| total > MAX_REPLAY_ROW_STATE_BYTES)
+        {
+            return Err(StoreError::ReplayStateMismatch(
+                "replay row metadata exceeds memory budget",
+            ));
+        }
         let (entries, position) = seal_entry_batches(
             &self.vault_id,
             ReplayVersion {
@@ -684,7 +727,7 @@ impl ReplayStore {
                 format_version: self.format_version,
             },
             &self.key,
-            new_rows.clone(),
+            new_rows,
             ReplayPosition {
                 next_sequence,
                 tip: self.tip,
@@ -692,24 +735,49 @@ impl ReplayStore {
                 main_row_count: self.main_row_count,
             },
         )?;
-        let tx = self.conn.unchecked_transaction()?;
-        for sealed in &entries {
-            insert_entry(&tx, &sealed.entry, &sealed.nonce, &sealed.ciphertext)?;
-        }
-        tx.execute(
-            "UPDATE replay_meta
-             SET entry_count = ?1, row_count = ?2, tip_hash = ?3
-             WHERE id = 1",
-            params![
-                i64::try_from(position.next_sequence - 1)
-                    .map_err(|_| { StoreError::ReplayStateMismatch("replay sequence overflow") })?,
-                i64::try_from(position.main_row_count).map_err(|_| {
-                    StoreError::ReplayStateMismatch("replay row count overflow")
-                })?,
-                position.tip.as_slice()
-            ],
-        )?;
-        tx.commit()?;
+        Ok(PreparedReplayAppend {
+            entries,
+            position,
+            additional_row_bytes,
+        })
+    }
+
+    pub(crate) fn trial_append_rows(
+        &self,
+        new_rows: &[MainRow],
+    ) -> VaultResult<PreparedReplayAppend> {
+        let prepared = self.prepare_append_rows(new_rows)?;
+        let result = (|| -> VaultResult<()> {
+            let tx = self.conn.unchecked_transaction()?;
+            for sealed in &prepared.entries {
+                insert_entry(&tx, &sealed.entry, &sealed.nonce, &sealed.ciphertext)?;
+            }
+            update_replay_meta(&tx, &prepared.position)?;
+            Ok(tx.rollback()?)
+        })();
+        result.map_err(map_replay_write_error)?;
+        Ok(prepared)
+    }
+
+    pub(crate) fn append_prepared(
+        &mut self,
+        prepared: PreparedReplayAppend,
+        new_rows: Vec<MainRow>,
+    ) -> VaultResult<()> {
+        let PreparedReplayAppend {
+            entries,
+            position,
+            additional_row_bytes,
+        } = prepared;
+        let result = (|| -> VaultResult<()> {
+            let tx = self.conn.unchecked_transaction()?;
+            for sealed in &entries {
+                insert_entry(&tx, &sealed.entry, &sealed.nonce, &sealed.ciphertext)?;
+            }
+            update_replay_meta(&tx, &position)?;
+            Ok(tx.commit()?)
+        })();
+        result.map_err(map_replay_write_error)?;
 
         for row in new_rows {
             self.rows.insert((row.item_id, row.revision), row.hash);
@@ -718,10 +786,16 @@ impl ReplayStore {
         self.tip = position.tip;
         self.main_digest = position.main_digest;
         self.main_row_count = position.main_row_count;
+        self.row_state_bytes = self
+            .row_state_bytes
+            .checked_add(additional_row_bytes)
+            .ok_or(StoreError::ReplayStateMismatch(
+                "replay row metadata size overflow",
+            ))?;
         Ok(())
     }
 
-    pub(crate) fn precheck_append_row(&self, item_id: &str, revision: u64) -> VaultResult<()> {
+    pub(crate) fn precheck_append_row(&self, item_id: &str, _revision: u64) -> VaultResult<()> {
         if self.sequence >= MAX_REPLAY_ENTRIES {
             return Err(StoreError::ReplayStateMismatch(
                 "replay entry count exceeds resource limit",
@@ -732,35 +806,13 @@ impl ReplayStore {
                 "replay row count exceeds resource limit",
             ));
         }
-        let ciphertext_len = replay_ciphertext_len(
-            &self.vault_id,
-            &[MainRow {
-                item_id: item_id.to_owned(),
-                revision,
-                hash: ZERO_HASH,
-            }],
-        )?;
-        if ciphertext_len > MAX_REPLAY_ENTRY_CIPHERTEXT_BYTES {
+        let base_len = replay_ciphertext_len(&self.vault_id, &[])?;
+        let row_len = 48_usize.checked_add(item_id.len()).ok_or_else(|| {
+            StoreError::ReplayStateMismatch("replay row encoding length overflow")
+        })?;
+        if base_len.saturating_add(row_len) > MAX_REPLAY_ENTRY_CIPHERTEXT_BYTES {
             return Err(StoreError::ReplayStateMismatch(
                 "replay entry ciphertext exceeds resource limit",
-            ));
-        }
-        let page_size = self
-            .conn
-            .query_row("PRAGMA page_size", [], |row| row.get::<_, i64>(0))?;
-        let page_count = self
-            .conn
-            .query_row("PRAGMA page_count", [], |row| row.get::<_, i64>(0))?;
-        if page_size <= 0 || page_count < 0 {
-            return Err(StoreError::ReplayStateMismatch(
-                "invalid replay SQLite size metadata",
-            ));
-        }
-        let current_bytes = page_count as u64 * page_size as u64;
-        let estimated_growth = ciphertext_len as u64 + 512;
-        if current_bytes.saturating_add(estimated_growth) > MAX_REPLAY_FILE_BYTES {
-            return Err(StoreError::ReplayStateMismatch(
-                "replay file capacity exhausted",
             ));
         }
         Ok(())
@@ -861,6 +913,32 @@ impl ReplayStore {
         self.conn
             .close()
             .map_err(|(_, error)| StoreError::Sqlite(error))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn exhaust_capacity_for_test(&self) -> VaultResult<()> {
+        let page_size = self
+            .conn
+            .query_row("PRAGMA page_size", [], |row| row.get::<_, i64>(0))?;
+        let free_pages = self
+            .conn
+            .query_row("PRAGMA freelist_count", [], |row| row.get::<_, i64>(0))?;
+        if free_pages > 0 {
+            self.conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS test_capacity_padding (payload BLOB NOT NULL);",
+            )?;
+            let padding = free_pages.saturating_mul(page_size);
+            self.conn.execute(
+                "INSERT INTO test_capacity_padding (payload) VALUES (zeroblob(?1))",
+                [padding],
+            )?;
+        }
+        let page_count = self
+            .conn
+            .query_row("PRAGMA page_count", [], |row| row.get::<_, i64>(0))?;
+        self.conn
+            .pragma_update(None, "max_page_count", page_count)?;
+        Ok(())
     }
 }
 
@@ -1030,18 +1108,36 @@ struct SealedReplayEntry {
     ciphertext: Vec<u8>,
 }
 
+pub(crate) struct PreparedReplayAppend {
+    entries: Vec<SealedReplayEntry>,
+    position: ReplayPosition,
+    additional_row_bytes: usize,
+}
+
 fn seal_entry_batches(
     vault_id: &[u8],
     version: ReplayVersion,
     key: &Zeroizing<[u8; 32]>,
-    rows: Vec<MainRow>,
+    rows: &[MainRow],
     mut position: ReplayPosition,
 ) -> VaultResult<(Vec<SealedReplayEntry>, ReplayPosition)> {
     let mut entries = Vec::new();
     let mut batch = Vec::new();
     let empty_ciphertext_len = replay_ciphertext_len(vault_id, &[])?;
     let mut batch_ciphertext_len = empty_ciphertext_len;
+    let mut row_state_bytes = 0_usize;
+    let mut sealed_bytes = 0_usize;
     for row in rows {
+        row_state_bytes = row_state_bytes
+            .checked_add(main_row_state_bytes(row))
+            .ok_or(StoreError::ReplayStateMismatch(
+                "replay row metadata size overflow",
+            ))?;
+        if row_state_bytes > MAX_REPLAY_ROW_STATE_BYTES {
+            return Err(StoreError::ReplayStateMismatch(
+                "replay row metadata exceeds memory budget",
+            ));
+        }
         let row_len = 48_usize.checked_add(row.item_id.len()).ok_or_else(|| {
             StoreError::ReplayStateMismatch("replay row encoding length overflow")
         })?;
@@ -1054,6 +1150,16 @@ fn seal_entry_batches(
             }
             let (sealed, next_position) =
                 seal_entry_batch(vault_id, version, key, std::mem::take(&mut batch), position)?;
+            sealed_bytes = sealed_bytes
+                .checked_add(sealed.ciphertext.len().saturating_add(256))
+                .ok_or(StoreError::ReplayStateMismatch(
+                    "sealed replay size overflow",
+                ))?;
+            if sealed_bytes > MAX_REPLAY_SEALED_BYTES {
+                return Err(StoreError::ReplayStateMismatch(
+                    "sealed replay entries exceed memory budget",
+                ));
+            }
             entries.push(sealed);
             position = next_position;
             batch_ciphertext_len = empty_ciphertext_len;
@@ -1064,10 +1170,20 @@ fn seal_entry_batches(
                 .ok_or(StoreError::ReplayStateMismatch(
                     "replay batch encoding length overflow",
                 ))?;
-        batch.push(row);
+        batch.push(row.clone());
     }
     if !batch.is_empty() || entries.is_empty() {
         let (sealed, next_position) = seal_entry_batch(vault_id, version, key, batch, position)?;
+        sealed_bytes = sealed_bytes
+            .checked_add(sealed.ciphertext.len().saturating_add(256))
+            .ok_or(StoreError::ReplayStateMismatch(
+                "sealed replay size overflow",
+            ))?;
+        if sealed_bytes > MAX_REPLAY_SEALED_BYTES {
+            return Err(StoreError::ReplayStateMismatch(
+                "sealed replay entries exceed memory budget",
+            ));
+        }
         entries.push(sealed);
         position = next_position;
     }
@@ -1146,6 +1262,36 @@ fn replay_ciphertext_len(vault_id: &[u8], rows: &[MainRow]) -> VaultResult<usize
     len.checked_add(16).ok_or(StoreError::ReplayStateMismatch(
         "replay entry encoding length overflow",
     ))
+}
+
+fn update_replay_meta(
+    tx: &rusqlite::Transaction<'_>,
+    position: &ReplayPosition,
+) -> VaultResult<()> {
+    tx.execute(
+        "UPDATE replay_meta
+         SET entry_count = ?1, row_count = ?2, tip_hash = ?3
+         WHERE id = 1",
+        params![
+            i64::try_from(position.next_sequence - 1)
+                .map_err(|_| { StoreError::ReplayStateMismatch("replay sequence overflow") })?,
+            i64::try_from(position.main_row_count)
+                .map_err(|_| { StoreError::ReplayStateMismatch("replay row count overflow") })?,
+            position.tip.as_slice()
+        ],
+    )?;
+    Ok(())
+}
+
+fn map_replay_write_error(error: StoreError) -> StoreError {
+    match error {
+        StoreError::Sqlite(rusqlite::Error::SqliteFailure(ref failure, _))
+            if failure.code == rusqlite::ErrorCode::DiskFull =>
+        {
+            StoreError::ReplayStateMismatch("replay capacity exhausted")
+        }
+        other => other,
+    }
 }
 
 fn insert_entry(
@@ -1709,7 +1855,7 @@ mod tests {
                 format_version: REPLAY_FORMAT_VERSION,
             },
             &Zeroizing::new([0x33; 32]),
-            rows,
+            &rows,
             ReplayPosition {
                 next_sequence: 1,
                 tip: ZERO_HASH,
@@ -1726,10 +1872,36 @@ mod tests {
         );
         assert_eq!(position.main_row_count, 300);
         assert_eq!(position.next_sequence, entries.len() as u64 + 1);
+
+        let oversized_state = MainRow {
+            item_id: "x".repeat(MAX_REPLAY_ROW_STATE_BYTES),
+            revision: 1,
+            hash: ZERO_HASH,
+        };
+        assert!(matches!(
+            seal_entry_batches(
+                b"memory-vault",
+                ReplayVersion {
+                    vk_version: 1,
+                    format_version: REPLAY_FORMAT_VERSION,
+                },
+                &Zeroizing::new([0x33; 32]),
+                std::slice::from_ref(&oversized_state),
+                ReplayPosition {
+                    next_sequence: 1,
+                    tip: ZERO_HASH,
+                    main_digest: ZERO_HASH,
+                    main_row_count: 0,
+                },
+            ),
+            Err(StoreError::ReplayStateMismatch(
+                "replay row metadata exceeds memory budget"
+            ))
+        ));
     }
 
     #[test]
-    fn append_precheck_rejects_exhausted_entry_and_row_capacity() {
+    fn append_precheck_and_trial_preserve_exact_entry() {
         let make_store = |sequence, row_count| ReplayStore {
             conn: Connection::open_in_memory().unwrap(),
             vault_id: b"capacity-vault".to_vec(),
@@ -1741,6 +1913,7 @@ mod tests {
             main_digest: ZERO_HASH,
             main_row_count: row_count,
             rows: HashMap::new(),
+            row_state_bytes: 0,
         };
         assert!(matches!(
             make_store(MAX_REPLAY_ENTRIES, 0).precheck_append_row("item", 1),
@@ -1754,6 +1927,42 @@ mod tests {
                 "replay row count exceeds resource limit"
             ))
         ));
+
+        let dir = test_dir("trial-exact-entry");
+        let path = dir.join(VAULT_REPLAY_DATABASE_NAME);
+        let mut store = ReplayStore::create(
+            &path,
+            b"trial-vault",
+            1,
+            Zeroizing::new([0x55; 32]),
+            Vec::new(),
+        )
+        .unwrap();
+        let row = MainRow {
+            item_id: "trial-item".to_owned(),
+            revision: 1,
+            hash: [0x66; 32],
+        };
+        let prepared = store.trial_append_rows(std::slice::from_ref(&row)).unwrap();
+        let expected_hash = prepared.entries[0].entry.entry_hash;
+        let expected_nonce = prepared.entries[0].nonce;
+        let expected_ciphertext = prepared.entries[0].ciphertext.clone();
+        store.append_prepared(prepared, vec![row]).unwrap();
+        let (nonce, ciphertext): (Vec<u8>, Vec<u8>) = store
+            .conn
+            .query_row(
+                "SELECT nonce, ciphertext FROM replay_entries WHERE sequence = 2",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(nonce, expected_nonce);
+        assert_eq!(ciphertext, expected_ciphertext);
+        assert_eq!(store.sequence, 2);
+        assert_eq!(store.tip, expected_hash);
+        store.close().unwrap();
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]
@@ -1771,7 +1980,7 @@ mod tests {
                     format_version: REPLAY_FORMAT_VERSION,
                 },
                 &Zeroizing::new([0x33; 32]),
-                vec![row],
+                std::slice::from_ref(&row),
                 ReplayPosition {
                     next_sequence: 1,
                     tip: ZERO_HASH,

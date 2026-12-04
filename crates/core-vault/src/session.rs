@@ -2,7 +2,8 @@
 
 use crate::replay::{
     AnchorRecord, REPLAY_FORMAT_VERSION, ReplayKeys, ReplayPaths, ReplayStore,
-    cleanup_stale_anchor_temps, read_anchor, read_main_row, read_main_rows, write_anchor_monotonic,
+    cleanup_stale_anchor_temps, main_row_from_prepared, read_anchor, read_main_rows,
+    write_anchor_monotonic,
 };
 use crate::storage::{
     AppendedRevision, DecryptedRevision, RevisionInput, SearchHit, StoreError, VaultCredentials,
@@ -95,9 +96,9 @@ impl VaultSession {
     ) -> VaultResult<Self> {
         let paths = ReplayPaths::for_main(path.as_ref())?;
         VaultStore::preauthenticate(&paths.main, credentials, budget)?;
-        cleanup_stale_anchor_temps(&paths.anchor)?;
         let mut store = VaultStore::unlock(&paths.main, credentials, budget)?;
         store.acquire_exclusive_lock()?;
+        cleanup_stale_anchor_temps(&paths.anchor)?;
         let refresh = store.rebuild_index(usize::MAX, || false)?;
         if !refresh.complete {
             return Err(StoreError::InvalidMetadata(
@@ -156,7 +157,8 @@ impl VaultSession {
                 let missing = replay.missing_rows(&main_rows)?;
                 validate_rows(&store, &missing)?;
                 if !missing.is_empty() {
-                    replay.append_rows(missing)?;
+                    let prepared_replay = replay.trial_append_rows(&missing)?;
+                    replay.append_prepared(prepared_replay, missing)?;
                 }
                 let anchor = AnchorRecord::from_replay(&replay);
                 write_anchor_monotonic(&paths.anchor, &keys.anchor, &anchor)?;
@@ -199,7 +201,8 @@ impl VaultSession {
                 validate_rows(&store, &missing)?;
                 let mut recovered = false;
                 if !missing.is_empty() {
-                    replay.append_rows(missing)?;
+                    let prepared_replay = replay.trial_append_rows(&missing)?;
+                    replay.append_prepared(prepared_replay, missing)?;
                     recovered = true;
                 }
                 let current_anchor = AnchorRecord::from_replay(&replay);
@@ -264,9 +267,12 @@ impl VaultSession {
         self.ensure_anchor_not_ahead()?;
         self.replay
             .precheck_append_row(input.item_id, input.revision)?;
-        let appended = self.append_main(input)?;
+        let prepared = self.store.prepare_revision(input)?;
+        let row = main_row_from_prepared(&prepared);
+        let prepared_replay = self.replay.trial_append_rows(std::slice::from_ref(&row))?;
+        let appended = self.commit_prepared_main(prepared)?;
         if let Err(error) = self
-            .append_replay_for_appended(&appended)
+            .append_prepared_replay(prepared_replay, vec![row])
             .and_then(|()| self.persist_anchor())
         {
             self.needs_recovery = true;
@@ -298,8 +304,11 @@ impl VaultSession {
         Ok(())
     }
 
-    fn append_main(&mut self, input: RevisionInput<'_>) -> VaultResult<AppendedRevision> {
-        match self.store.append_revision(input) {
+    fn commit_prepared_main(
+        &mut self,
+        prepared: crate::storage::PreparedRevision,
+    ) -> VaultResult<AppendedRevision> {
+        match self.store.commit_prepared_revision(prepared) {
             Ok(appended) => Ok(appended),
             Err(error) => {
                 if matches!(
@@ -317,15 +326,12 @@ impl VaultSession {
         }
     }
 
-    fn append_replay_for_appended(&mut self, appended: &AppendedRevision) -> VaultResult<()> {
-        let row = read_main_row(
-            self.store.connection(),
-            &appended.item_id,
-            appended.revision,
-        )?;
-        self.store
-            .validate_replay_revision(&appended.item_id, appended.revision)?;
-        self.replay.append_rows(vec![row])
+    fn append_prepared_replay(
+        &mut self,
+        prepared: crate::replay::PreparedReplayAppend,
+        rows: Vec<crate::replay::MainRow>,
+    ) -> VaultResult<()> {
+        self.replay.append_prepared(prepared, rows)
     }
 
     fn persist_anchor(&mut self) -> VaultResult<()> {
@@ -375,11 +381,14 @@ impl VaultSession {
         self.ensure_anchor_not_ahead()?;
         self.replay
             .precheck_append_row(input.item_id, input.revision)?;
-        let appended = self.append_main(input)?;
+        let prepared = self.store.prepare_revision(input)?;
+        let row = main_row_from_prepared(&prepared);
+        let prepared_replay = self.replay.trial_append_rows(std::slice::from_ref(&row))?;
+        let _appended = self.commit_prepared_main(prepared)?;
         if point == CrashPoint::AfterMain {
             std::process::exit(86);
         }
-        self.append_replay_for_appended(&appended)?;
+        self.append_prepared_replay(prepared_replay, vec![row])?;
         if point == CrashPoint::AfterReplay {
             std::process::exit(86);
         }
@@ -655,7 +664,7 @@ mod crash_tests {
     }
 
     #[test]
-    fn real_subprocess_crash_windows_recover_and_accept_later_writes() {
+    fn commit_precheck_and_subprocess_crash_windows_recover() {
         for point in ["after-main", "after-replay"] {
             let dir = TestDir::new(point);
             create(&dir);
@@ -695,6 +704,33 @@ mod crash_tests {
             assert_eq!(body.plaintext.as_slice(), b"revision three");
             session.close().unwrap();
         }
+
+        let dir = TestDir::new("capacity-before-main");
+        create(&dir);
+        let mut session =
+            VaultSession::open(dir.main(), credentials(&secret()), &budget()).unwrap();
+        session.replay.exhaust_capacity_for_test().unwrap();
+        let item_id = "c".repeat(64 * 1024);
+        let error = session
+            .commit_item(RevisionInput::new(
+                &item_id,
+                "connection",
+                1,
+                1,
+                CipherSuite::XChaCha20Poly1305,
+                b"must not fit",
+            ))
+            .expect_err("exhausted replay capacity must reject before main commit");
+        assert!(matches!(
+            error,
+            StoreError::ReplayStateMismatch("replay capacity exhausted")
+        ));
+        session.close().unwrap();
+        let conn = Connection::open(dir.main()).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
     }
 
     #[test]
